@@ -57,6 +57,24 @@ func DisruptionTerminationMode(nodeClaim *v1.NodeClaim) string {
 	return metrics.TerminationModeEventual
 }
 
+// ExpirationTime returns when the NodeClaim expires, or false if expireAfter is Never.
+func ExpirationTime(nodeClaim *v1.NodeClaim) (time.Time, bool) {
+	if nodeClaim.Spec.ExpireAfter.Duration == nil {
+		return time.Time{}, false
+	}
+	return nodeClaim.CreationTimestamp.Add(*nodeClaim.Spec.ExpireAfter.Duration), true
+}
+
+// ExpirationForcedTerminationTime returns when an expired NodeClaim's terminationGracePeriod elapses and its
+// remaining pods are forcibly deleted, or false if expireAfter is Never or terminationGracePeriod is unset.
+func ExpirationForcedTerminationTime(nodeClaim *v1.NodeClaim) (time.Time, bool) {
+	expirationTime, ok := ExpirationTime(nodeClaim)
+	if !ok || nodeClaim.Spec.TerminationGracePeriod == nil {
+		return time.Time{}, false
+	}
+	return expirationTime.Add(nodeClaim.Spec.TerminationGracePeriod.Duration), true
+}
+
 // PatchTerminationTimestampAnnotation sets the termination timestamp annotation using optimistic locking.
 func PatchTerminationTimestampAnnotation(ctx context.Context, kubeClient client.Client, nodeClaim *v1.NodeClaim, terminationTime time.Time) error {
 	stored := nodeClaim.DeepCopy()
