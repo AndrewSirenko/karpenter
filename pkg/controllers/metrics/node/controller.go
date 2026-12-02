@@ -30,6 +30,7 @@ import (
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/utils/clock"
 	controllerruntime "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -39,6 +40,7 @@ import (
 	"sigs.k8s.io/karpenter/pkg/controllers/state"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/injection"
+	nodeclaimutils "sigs.k8s.io/karpenter/pkg/utils/nodeclaim"
 	"sigs.k8s.io/karpenter/pkg/utils/resources"
 )
 
@@ -58,14 +60,16 @@ var (
 )
 
 var (
-	Allocatable         opmetrics.GaugeMetric
-	TotalPodRequests    opmetrics.GaugeMetric
-	TotalPodLimits      opmetrics.GaugeMetric
-	TotalDaemonRequests opmetrics.GaugeMetric
-	TotalDaemonLimits   opmetrics.GaugeMetric
-	SystemOverhead      opmetrics.GaugeMetric
-	Lifetime            opmetrics.GaugeMetric
-	ClusterUtilization  opmetrics.GaugeMetric
+	Allocatable                opmetrics.GaugeMetric
+	TotalPodRequests           opmetrics.GaugeMetric
+	TotalPodLimits             opmetrics.GaugeMetric
+	TotalDaemonRequests        opmetrics.GaugeMetric
+	TotalDaemonLimits          opmetrics.GaugeMetric
+	SystemOverhead             opmetrics.GaugeMetric
+	Lifetime                   opmetrics.GaugeMetric
+	TimeUntilExpiration        opmetrics.GaugeMetric
+	TimeUntilForcedTermination opmetrics.GaugeMetric
+	ClusterUtilization         opmetrics.GaugeMetric
 )
 
 // Initialize metrics at runtime to ensure cloud provider's well-known labels are properly
@@ -148,6 +152,28 @@ func initializeMetrics() {
 		nodeLabelNames(),
 		opmetrics.Alpha,
 	)
+	TimeUntilExpiration = opmetrics.NewPrometheusGauge(
+		crmetrics.Registry,
+		prometheus.GaugeOpts{
+			Namespace: metrics.Namespace,
+			Subsystem: metrics.NodeSubsystem,
+			Name:      "time_until_expiration_seconds",
+			Help:      "Seconds until the node's NodeClaim reaches its expireAfter and Karpenter begins draining it. Negative once expired. Not emitted when expireAfter is Never.",
+		},
+		nodeLabelNames(),
+		opmetrics.Alpha,
+	)
+	TimeUntilForcedTermination = opmetrics.NewPrometheusGauge(
+		crmetrics.Registry,
+		prometheus.GaugeOpts{
+			Namespace: metrics.Namespace,
+			Subsystem: metrics.NodeSubsystem,
+			Name:      "time_until_forced_termination_seconds",
+			Help:      "Seconds until the node's NodeClaim reaches expireAfter plus terminationGracePeriod, when remaining pods are forcibly deleted. Negative once elapsed. Not emitted when expireAfter is Never or terminationGracePeriod is unset.",
+		},
+		nodeLabelNames(),
+		opmetrics.Alpha,
+	)
 	ClusterUtilization = opmetrics.NewPrometheusGauge(
 		crmetrics.Registry,
 		prometheus.GaugeOpts{
@@ -183,13 +209,15 @@ func nodeLabelNames() []opmetrics.Label {
 }
 
 type Controller struct {
+	clock       clock.Clock
 	cluster     *state.Cluster
 	metricStore *metrics.Store
 }
 
-func NewController(cluster *state.Cluster) *Controller {
+func NewController(clk clock.Clock, cluster *state.Cluster) *Controller {
 	initializeMetrics()
 	return &Controller{
+		clock:       clk,
 		cluster:     cluster,
 		metricStore: metrics.NewStore(),
 	}
@@ -204,7 +232,7 @@ func (c *Controller) Reconcile(ctx context.Context) (reconciler.Result, error) {
 
 	// Build per-node metrics
 	metricsMap := lo.SliceToMap(nodes, func(n *state.StateNode) (string, []*metrics.StoreMetric) {
-		return client.ObjectKeyFromObject(n.Node).String(), buildMetrics(n)
+		return client.ObjectKeyFromObject(n.Node).String(), append(buildMetrics(n), buildExpirationMetrics(n, c.clock.Now())...)
 	})
 
 	// Build cluster level metric
@@ -286,6 +314,19 @@ func buildMetrics(n *state.StateNode) (res []*metrics.StoreMetric) {
 			Value:       time.Since(n.Node.GetCreationTimestamp().Time).Seconds(),
 			Labels:      getNodeLabels(n),
 		})
+}
+
+func buildExpirationMetrics(n *state.StateNode, now time.Time) (res []*metrics.StoreMetric) {
+	if n.NodeClaim == nil {
+		return nil
+	}
+	if t, ok := nodeclaimutils.ExpirationTime(n.NodeClaim); ok {
+		res = append(res, &metrics.StoreMetric{GaugeMetric: TimeUntilExpiration, Value: t.Sub(now).Seconds(), Labels: getNodeLabels(n)})
+	}
+	if t, ok := nodeclaimutils.ExpirationForcedTerminationTime(n.NodeClaim); ok {
+		res = append(res, &metrics.StoreMetric{GaugeMetric: TimeUntilForcedTermination, Value: t.Sub(now).Seconds(), Labels: getNodeLabels(n)})
+	}
+	return res
 }
 
 func getNodeLabelsWithResourceType(n *state.StateNode, resourceTypeName string) prometheus.Labels {
