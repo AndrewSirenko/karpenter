@@ -485,6 +485,53 @@ var _ = Describe("Queue", func() {
 			// And expect the nodeClaim and node to be deleted
 			ExpectNotFound(ctx, env.Client, nodeClaim2, node2)
 		})
+		Context("First candidate deleted", func() {
+			var cmd *disruption.Command
+			BeforeEach(func() {
+				ExpectApplied(ctx, env.Client, nodePool, nodeClaim1, node1, nodeClaim2, node2)
+				ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeStateController, nodeClaimStateController, []*corev1.Node{node1, node2}, []*v1.NodeClaim{nodeClaim1, nodeClaim2})
+				nct := scheduling.NewNodeClaimTemplate(nodePool)
+				nct.InstanceTypeOptions = append([]*cloudprovider.InstanceType{}, cloudProvider.InstanceTypes...)
+				cmd = &disruption.Command{
+					Method:            disruption.NewDrift(env.Client, cluster, prov, recorder, env.Clock, nodePoolBackoff),
+					CreationTimestamp: env.Clock.Now(),
+					ID:                uuid.New(),
+					Results:           scheduling.Results{},
+					Candidates: []*disruption.Candidate{
+						{StateNode: ExpectStateNodeExistsForNodeClaim(cluster, nodeClaim1), NodePool: nodePool},
+						{StateNode: ExpectStateNodeExistsForNodeClaim(cluster, nodeClaim2), NodePool: nodePool},
+					},
+					Replacements: []*disruption.Replacement{{NodeClaim: &scheduling.NodeClaim{NodeClaimTemplate: *nct}}},
+				}
+				Expect(queue.StartCommand(ctx, cmd)).To(Succeed())
+
+				ExpectFinalizersRemoved(ctx, env.Client, nodeClaim1, node1)
+				ExpectDeleted(ctx, env.Client, nodeClaim1, node1)
+				ExpectReconcileSucceeded(ctx, nodeClaimStateController, client.ObjectKeyFromObject(nodeClaim1))
+				ExpectReconcileSucceeded(ctx, nodeStateController, client.ObjectKeyFromObject(node1))
+			})
+			It("should disrupt the remaining candidates once replacements are initialized", func() {
+				replacementNodeClaim := &v1.NodeClaim{}
+				Expect(env.Client.Get(ctx, types.NamespacedName{Name: cmd.Replacements[0].Name}, replacementNodeClaim)).To(Succeed())
+				replacementNodeClaim, replacementNode := ExpectNodeClaimDeployedAndStateUpdated(ctx, env.Client, cluster, cloudProvider, replacementNodeClaim)
+				ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeStateController, nodeClaimStateController, []*corev1.Node{replacementNode}, []*v1.NodeClaim{replacementNodeClaim})
+
+				ExpectReconcileSucceeded(ctx, queue.Reconciler(), client.ObjectKeyFromObject(nodeClaim1))
+
+				Expect(queue.IsEmpty()).To(BeTrue())
+				ExpectNodeClaimsCascadeDeletion(ctx, env.Client, nodeClaim2)
+				ExpectNotFound(ctx, env.Client, nodeClaim2, node2)
+			})
+			It("should untaint the remaining candidates when the command times out", func() {
+				env.Clock.Step(11 * time.Minute)
+
+				ExpectReconcileSucceeded(ctx, queue.Reconciler(), client.ObjectKeyFromObject(nodeClaim1))
+
+				Expect(queue.IsEmpty()).To(BeTrue())
+				Expect(ExpectStateNodeExistsForNodeClaim(cluster, nodeClaim2).MarkedForDeletion()).To(BeFalse())
+				Expect(ExpectNodeExists(ctx, env.Client, node2.Name).Spec.Taints).ToNot(ContainElement(v1.DisruptedNoScheduleTaint))
+			})
+		})
 		Context("Drift back-off", func() {
 			BeforeEach(func() {
 				ctx = options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{NodePoolDriftBackoff: new(true)}}))
