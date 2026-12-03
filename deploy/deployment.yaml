@@ -1,0 +1,46 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: csi-volume-slots-webhook, namespace: csi-volume-slots}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: csi-volume-slots-webhook}}
+  template:
+    metadata: {labels: {app: csi-volume-slots-webhook}}
+    spec:
+      serviceAccountName: csi-volume-slots-webhook
+      priorityClassName: system-cluster-critical
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+      - name: webhook
+        image: ko://csi-volume-slots-webhook/cmd/webhook
+        args: [--config=/etc/csi-volume-slots/config.yaml, --v=1]
+        env:
+        - name: POD_NAMESPACE
+          valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+        ports: [{name: https, containerPort: 8443}]
+        readinessProbe:
+          httpGet: {path: /healthz, port: https, scheme: HTTPS}
+        livenessProbe:
+          httpGet: {path: /healthz, port: https, scheme: HTTPS}
+        resources:
+          requests: {cpu: 50m, memory: 64Mi}
+          limits: {memory: 256Mi}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: [ALL]}
+        volumeMounts: [{name: config, mountPath: /etc/csi-volume-slots, readOnly: true}]
+      volumes:
+      - name: config
+        configMap: {name: csi-volume-slots-webhook}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: csi-volume-slots-webhook, namespace: csi-volume-slots}
+spec:
+  type: ClusterIP
+  selector: {app: csi-volume-slots-webhook}
+  ports: [{name: https, port: 443, targetPort: https}]

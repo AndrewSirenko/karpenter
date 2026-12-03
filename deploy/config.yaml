@@ -1,0 +1,9 @@
+# What a CSI driver chart would render from its values.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: csi-volume-slots-webhook, namespace: csi-volume-slots}
+data:
+  config.yaml: |
+    mode: slots
+    driverName: ebs.csi.aws.com
+    defaultLimit: 4

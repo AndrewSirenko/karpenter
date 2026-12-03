@@ -1,0 +1,9 @@
+defaultBaseImage: public.ecr.aws/eks-distro-build-tooling/eks-distro-minimal-base
+defaultPlatforms:
+  - linux/amd64
+  - linux/arm64
+builds:
+  - id: webhook
+    main: ./cmd/webhook
+    env: [CGO_ENABLED=0]
+    ldflags: ["-s", "-w"]
