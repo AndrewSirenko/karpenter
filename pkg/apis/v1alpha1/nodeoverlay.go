@@ -84,6 +84,15 @@ type NodeOverlaySpec struct {
 	// +kubebuilder:validation:XValidation:message="invalid resource restricted",rule="self.all(x, !(x in ['cpu', 'memory', 'ephemeral-storage', 'pods']))"
 	// +optional
 	Capacity corev1.ResourceList `json:"capacity,omitempty"`
+	// volumeAttachmentLimits overrides the number of volumes each listed CSI driver can attach to nodes of the
+	// matched instance types. Drivers that are not listed keep the limit reported by the cloud provider. A driver
+	// with no limit from the cloud provider or from an overlay is treated as unlimited until the node's CSINode
+	// reports a limit. Once a node registers, the limit in its CSINode takes precedence.
+	// +kubebuilder:validation:XValidation:message="driver must be unique",rule="self.all(x, self.exists_one(y, y.driver == x.driver))"
+	// +kubebuilder:validation:MaxItems:=32
+	// +listType=atomic
+	// +optional
+	VolumeAttachmentLimits []VolumeAttachmentLimit `json:"volumeAttachmentLimits,omitempty"`
 	//nolint:kubeapilinter
 	// Weight defines the priority of this NodeOverlay when overriding node attributes.
 	// NodeOverlays with higher numerical weights take precedence over those with lower weights.
@@ -93,6 +102,21 @@ type NodeOverlaySpec struct {
 	// +kubebuilder:validation:Maximum:=10000
 	// +optional
 	Weight *int32 `json:"weight,omitempty"`
+}
+
+// VolumeAttachmentLimit is the maximum number of volumes a CSI driver can attach to a node.
+type VolumeAttachmentLimit struct {
+	// driver is the name of the CSI driver, matching the driver name in the node's CSINode.
+	// +kubebuilder:validation:XValidation:message="driver must not be empty",rule="self != ''"
+	// +kubebuilder:validation:MinLength:=1
+	// +kubebuilder:validation:MaxLength:=63
+	// +required
+	Driver string `json:"driver,omitempty"`
+	// limit is the maximum number of volumes the driver can attach to a node.
+	// +kubebuilder:validation:XValidation:message="limit must be greater than or equal to 0",rule="self >= 0"
+	// +kubebuilder:validation:Minimum:=0
+	// +required
+	Limit *int32 `json:"limit,omitempty"`
 }
 
 // +kubebuilder:object:root=true
