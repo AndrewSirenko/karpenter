@@ -338,6 +338,63 @@ var _ = Describe("Store Apply Correctness", func() {
 	})
 })
 
+var _ = Describe("Store Volume Attachment Limits", func() {
+	overlay := func(weight int32, limits ...v1alpha1.VolumeAttachmentLimit) v1alpha1.NodeOverlay {
+		return v1alpha1.NodeOverlay{Spec: v1alpha1.NodeOverlaySpec{Weight: new(weight), VolumeAttachmentLimits: limits}}
+	}
+	It("should override listed drivers and keep the cloud provider limit for other drivers", func() {
+		instanceType := fake.NewInstanceType("m5.large", fake.WithVolumeAttachmentLimits(map[string]int{"ebs.csi.aws.com": 26, "other.csi.provider": 10}))
+		store := newInternalInstanceTypeStore()
+		store.evaluatedNodePools.Insert("default")
+		store.updateInstanceTypeVolumeAttachmentLimits("default", instanceType.Name, overlay(10,
+			v1alpha1.VolumeAttachmentLimit{Driver: "ebs.csi.aws.com", Limit: new(int32(4))},
+			v1alpha1.VolumeAttachmentLimit{Driver: "s3.csi.example.com", Limit: new(int32(0))},
+		))
+
+		result := store.apply("default", instanceType)
+
+		Expect(result.VolumeAttachmentLimits).To(Equal(map[string]int{"ebs.csi.aws.com": 4, "other.csi.provider": 10, "s3.csi.example.com": 0}))
+		Expect(instanceType.VolumeAttachmentLimits).To(Equal(map[string]int{"ebs.csi.aws.com": 26, "other.csi.provider": 10}), "original instance type should not be mutated")
+		Expect(result.Offerings[0]).To(BeIdenticalTo(instanceType.Offerings[0]))
+	})
+	It("should add a limit for an instance type without volume attachment limits", func() {
+		instanceType := fake.NewInstanceType("m5.large")
+		store := newInternalInstanceTypeStore()
+		store.evaluatedNodePools.Insert("default")
+		store.updateInstanceTypeVolumeAttachmentLimits("default", instanceType.Name, overlay(10, v1alpha1.VolumeAttachmentLimit{Driver: "ebs.csi.aws.com", Limit: new(int32(4))}))
+
+		result := store.apply("default", instanceType)
+
+		Expect(result.VolumeAttachmentLimits).To(Equal(map[string]int{"ebs.csi.aws.com": 4}))
+		Expect(instanceType.VolumeAttachmentLimits).To(BeEmpty())
+	})
+	It("should keep the limit from the higher weight overlay", func() {
+		instanceType := fake.NewInstanceType("m5.large")
+		store := newInternalInstanceTypeStore()
+		store.evaluatedNodePools.Insert("default")
+		store.updateInstanceTypeVolumeAttachmentLimits("default", instanceType.Name, overlay(20, v1alpha1.VolumeAttachmentLimit{Driver: "ebs.csi.aws.com", Limit: new(int32(4))}))
+		Expect(store.isVolumeAttachmentLimitUpdateConflicting("default", instanceType.Name, overlay(10, v1alpha1.VolumeAttachmentLimit{Driver: "ebs.csi.aws.com", Limit: new(int32(8))}))).To(BeFalse())
+		store.updateInstanceTypeVolumeAttachmentLimits("default", instanceType.Name, overlay(10,
+			v1alpha1.VolumeAttachmentLimit{Driver: "ebs.csi.aws.com", Limit: new(int32(8))},
+			v1alpha1.VolumeAttachmentLimit{Driver: "efs.csi.aws.com", Limit: new(int32(2))},
+		))
+
+		result := store.apply("default", instanceType)
+
+		Expect(result.VolumeAttachmentLimits).To(Equal(map[string]int{"ebs.csi.aws.com": 4, "efs.csi.aws.com": 2}))
+	})
+	DescribeTable("should detect conflicts between overlays of the same weight",
+		func(limit int32, conflicting bool) {
+			store := newInternalInstanceTypeStore()
+			store.updateInstanceTypeVolumeAttachmentLimits("default", "m5.large", overlay(10, v1alpha1.VolumeAttachmentLimit{Driver: "ebs.csi.aws.com", Limit: new(int32(4))}))
+			Expect(store.isVolumeAttachmentLimitUpdateConflicting("default", "m5.large", overlay(10, v1alpha1.VolumeAttachmentLimit{Driver: "ebs.csi.aws.com", Limit: new(limit)}))).To(Equal(conflicting))
+			Expect(store.isVolumeAttachmentLimitUpdateConflicting("default", "m5.large", overlay(10, v1alpha1.VolumeAttachmentLimit{Driver: "efs.csi.aws.com", Limit: new(limit)}))).To(BeFalse())
+		},
+		Entry("different limit", int32(5), true),
+		Entry("same limit", int32(4), false),
+	)
+})
+
 var _ = Describe("Store Apply Isolation Between NodePools", func() {
 	It("should apply different overlays to different node pools", func() {
 		instanceType := fake.NewInstanceType("m5.large",

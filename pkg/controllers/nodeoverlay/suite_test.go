@@ -2658,6 +2658,86 @@ var _ = Describe("Instance Type Controller", func() {
 	})
 })
 
+var _ = Describe("Volume Attachment Limits", func() {
+	volumeOverlay := func(name string, weight int32, nodePoolName string, limit int32) *v1alpha1.NodeOverlay {
+		return test.NodeOverlay(v1alpha1.NodeOverlay{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: v1alpha1.NodeOverlaySpec{
+				Requirements: []v1alpha1.NodeSelectorRequirement{
+					{Key: v1.NodePoolLabelKey, Operator: corev1.NodeSelectorOpIn, Values: []string{nodePoolName}},
+				},
+				VolumeAttachmentLimits: []v1alpha1.VolumeAttachmentLimit{{Driver: "ebs.csi.aws.com", Limit: new(limit)}},
+				Weight:                 new(weight),
+			},
+		})
+	}
+	BeforeEach(func() {
+		cloudProvider.InstanceTypes[0].VolumeAttachmentLimits = map[string]int{"ebs.csi.aws.com": 26, "other.csi.provider": 10}
+	})
+	It("should only apply volume attachment limits to the nodepool selected by the overlay", func() {
+		overlay := volumeOverlay("overlay", 10, nodePool.Name, 4)
+		ExpectApplied(ctx, env.Client, nodePool, nodePoolTwo, overlay)
+		ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+
+		Expect(ExpectExists(ctx, env.Client, overlay).StatusConditions().IsTrue(v1alpha1.ConditionTypeValidationSucceeded)).To(BeTrue())
+
+		instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
+		Expect(err).To(BeNil())
+		instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+		Expect(err).To(BeNil())
+		Expect(instanceTypeList).To(HaveLen(1))
+		Expect(instanceTypeList[0].VolumeAttachmentLimits).To(Equal(map[string]int{"ebs.csi.aws.com": 4, "other.csi.provider": 10}))
+
+		instanceTypeList, err = cloudProvider.GetInstanceTypes(ctx, nodePoolTwo)
+		Expect(err).To(BeNil())
+		instanceTypeList, err = store.ApplyAll(nodePoolTwo.Name, instanceTypeList)
+		Expect(err).To(BeNil())
+		Expect(instanceTypeList).To(HaveLen(1))
+		Expect(instanceTypeList[0].VolumeAttachmentLimits).To(Equal(map[string]int{"ebs.csi.aws.com": 26, "other.csi.provider": 10}))
+	})
+	It("should use the limit from the higher weight overlay", func() {
+		overlayA := volumeOverlay("overlay-a", 20, nodePool.Name, 4)
+		overlayB := volumeOverlay("overlay-b", 10, nodePool.Name, 8)
+		ExpectApplied(ctx, env.Client, nodePool, overlayA, overlayB)
+		ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+
+		Expect(ExpectExists(ctx, env.Client, overlayA).StatusConditions().IsTrue(v1alpha1.ConditionTypeValidationSucceeded)).To(BeTrue())
+		Expect(ExpectExists(ctx, env.Client, overlayB).StatusConditions().IsTrue(v1alpha1.ConditionTypeValidationSucceeded)).To(BeTrue())
+
+		instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
+		Expect(err).To(BeNil())
+		instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+		Expect(err).To(BeNil())
+		Expect(instanceTypeList[0].VolumeAttachmentLimits["ebs.csi.aws.com"]).To(Equal(4))
+	})
+	It("should fail with conflicting volume attachment limits of the same weight", func() {
+		overlayA := volumeOverlay("overlay-a", 10, nodePool.Name, 4)
+		overlayB := volumeOverlay("overlay-b", 10, nodePool.Name, 8)
+		ExpectApplied(ctx, env.Client, nodePool, overlayA, overlayB)
+		ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+
+		updatedOverlayA := ExpectExists(ctx, env.Client, overlayA)
+		Expect(updatedOverlayA.StatusConditions().IsTrue(v1alpha1.ConditionTypeValidationSucceeded)).To(BeFalse())
+		Expect(updatedOverlayA.StatusConditions().Get(v1alpha1.ConditionTypeValidationSucceeded).Reason).To(Equal("Conflict"))
+		Expect(ExpectExists(ctx, env.Client, overlayB).StatusConditions().IsTrue(v1alpha1.ConditionTypeValidationSucceeded)).To(BeTrue())
+
+		instanceTypeList, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
+		Expect(err).To(BeNil())
+		instanceTypeList, err = store.ApplyAll(nodePool.Name, instanceTypeList)
+		Expect(err).To(BeNil())
+		Expect(instanceTypeList[0].VolumeAttachmentLimits["ebs.csi.aws.com"]).To(Equal(8))
+	})
+	It("should pass with matching volume attachment limits of the same weight", func() {
+		overlayA := volumeOverlay("overlay-a", 10, nodePool.Name, 4)
+		overlayB := volumeOverlay("overlay-b", 10, nodePool.Name, 4)
+		ExpectApplied(ctx, env.Client, nodePool, overlayA, overlayB)
+		ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
+
+		Expect(ExpectExists(ctx, env.Client, overlayA).StatusConditions().IsTrue(v1alpha1.ConditionTypeValidationSucceeded)).To(BeTrue())
+		Expect(ExpectExists(ctx, env.Client, overlayB).StatusConditions().IsTrue(v1alpha1.ConditionTypeValidationSucceeded)).To(BeTrue())
+	})
+})
+
 var _ = Describe("Failure Isolation", func() {
 	It("should evaluate healthy NodePools when one NodePool fails GetInstanceTypes", func() {
 		// Create a second NodePool that will fail

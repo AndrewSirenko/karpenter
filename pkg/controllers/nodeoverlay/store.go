@@ -38,9 +38,15 @@ type capacityUpdate struct {
 	lowestWeight                  *int32
 }
 
+type volumeAttachmentLimitUpdate struct {
+	OverlayUpdate int
+	weight        *int32
+}
+
 type instanceTypeUpdate struct {
-	Price    map[string]*priceUpdate
-	Capacity *capacityUpdate
+	Price                  map[string]*priceUpdate
+	Capacity               *capacityUpdate
+	VolumeAttachmentLimits map[string]*volumeAttachmentLimitUpdate
 }
 type InstanceTypeStore struct {
 	store atomic.Pointer[internalInstanceTypeStore]
@@ -114,6 +120,7 @@ func newInternalInstanceTypeStore() *internalInstanceTypeStore {
 // - Shared: Requirements and Overhead (never modified, safe to share)
 // - Selective copy: Offerings (only copied if price overlay applied)
 // - Selective copy: Capacity (only copied if capacity overlay applied)
+// - Selective copy: VolumeAttachmentLimits (only copied if volume attachment limit overlay applied)
 func (s *internalInstanceTypeStore) apply(nodePoolName string, it *cloudprovider.InstanceType) *cloudprovider.InstanceType {
 	instanceTypeList, ok := s.updates[nodePoolName]
 	if !ok {
@@ -127,11 +134,11 @@ func (s *internalInstanceTypeStore) apply(nodePoolName string, it *cloudprovider
 	// Create a shallow copy of the instance type, sharing immutable fields
 	overriddenInstanceType := &cloudprovider.InstanceType{
 		Name:                   it.Name,
-		Requirements:           it.Requirements,           // Shared - never modified
-		Overhead:               it.Overhead,               // Shared - never modified
-		VolumeAttachmentLimits: it.VolumeAttachmentLimits, // Shared - never modified
-		DynamicResources:       it.DynamicResources,       // Shared - never modified
-		AttributeBindings:      it.AttributeBindings,      // Shared - never modified
+		Requirements:           it.Requirements, // Shared - never modified
+		Overhead:               it.Overhead,     // Shared - never modified
+		VolumeAttachmentLimits: it.VolumeAttachmentLimits,
+		DynamicResources:       it.DynamicResources,  // Shared - never modified
+		AttributeBindings:      it.AttributeBindings, // Shared - never modified
 		Capacity:               it.Capacity,
 	}
 
@@ -139,6 +146,12 @@ func (s *internalInstanceTypeStore) apply(nodePoolName string, it *cloudprovider
 	if len(instanceTypeUpdate.Capacity.OverlayUpdate) != 0 {
 		// ApplyCapacityOverlay replaces Capacity with a new merged map (original untouched)
 		overriddenInstanceType.ApplyCapacityOverlay(instanceTypeUpdate.Capacity.OverlayUpdate)
+	}
+
+	if len(instanceTypeUpdate.VolumeAttachmentLimits) != 0 {
+		overriddenInstanceType.VolumeAttachmentLimits = lo.Assign(it.VolumeAttachmentLimits, lo.MapValues(instanceTypeUpdate.VolumeAttachmentLimits, func(u *volumeAttachmentLimitUpdate, _ string) int {
+			return u.OverlayUpdate
+		}))
 	}
 
 	// Handle offerings - copy-on-write only for offerings that need price overlay
@@ -236,6 +249,61 @@ func (i *internalInstanceTypeStore) isCapacityUpdateConflicting(nodePoolName str
 		}
 	}
 
+	return false
+}
+
+// updateInstanceTypeVolumeAttachmentLimits adds the volume attachment limits of a NodeOverlay to the associated instance type.
+// Drivers already set by a higher weight NodeOverlay are left unchanged.
+// NOTE: This method does not perform conflict validation. The callee must check for conflicts first.
+func (i *internalInstanceTypeStore) updateInstanceTypeVolumeAttachmentLimits(nodePoolName string, instanceTypeName string, nodeOverlay v1alpha1.NodeOverlay) {
+	if len(nodeOverlay.Spec.VolumeAttachmentLimits) == 0 {
+		return
+	}
+
+	_, ok := i.updates[nodePoolName]
+	if !ok {
+		i.updates[nodePoolName] = map[string]*instanceTypeUpdate{}
+	}
+	_, ok = i.updates[nodePoolName][instanceTypeName]
+	if !ok {
+		i.updates[nodePoolName][instanceTypeName] = &instanceTypeUpdate{Price: map[string]*priceUpdate{}, Capacity: &capacityUpdate{OverlayUpdate: corev1.ResourceList{}}}
+	}
+	if i.updates[nodePoolName][instanceTypeName].VolumeAttachmentLimits == nil {
+		i.updates[nodePoolName][instanceTypeName].VolumeAttachmentLimits = map[string]*volumeAttachmentLimitUpdate{}
+	}
+
+	for _, limit := range nodeOverlay.Spec.VolumeAttachmentLimits {
+		if _, found := i.updates[nodePoolName][instanceTypeName].VolumeAttachmentLimits[limit.Driver]; found {
+			continue
+		}
+		i.updates[nodePoolName][instanceTypeName].VolumeAttachmentLimits[limit.Driver] = &volumeAttachmentLimitUpdate{
+			OverlayUpdate: int(lo.FromPtr(limit.Limit)),
+			weight:        nodeOverlay.Spec.Weight,
+		}
+	}
+}
+
+// isVolumeAttachmentLimitUpdateConflicting returns true when a NodeOverlay of the same weight already set a different
+// limit for one of the overlay's drivers.
+func (i *internalInstanceTypeStore) isVolumeAttachmentLimitUpdateConflicting(nodePoolName string, instanceTypeName string, nodeOverlay v1alpha1.NodeOverlay) bool {
+	_, ok := i.updates[nodePoolName]
+	if !ok {
+		return false
+	}
+	instanceTypeUpdate, ok := i.updates[nodePoolName][instanceTypeName]
+	if !ok {
+		return false
+	}
+	for _, limit := range nodeOverlay.Spec.VolumeAttachmentLimits {
+		update, found := instanceTypeUpdate.VolumeAttachmentLimits[limit.Driver]
+		if !found {
+			continue
+		}
+		// IMPORTANT: This logic assumes NodeOverlays are processed in descending order by weight.
+		if lo.FromPtr(update.weight) == lo.FromPtr(nodeOverlay.Spec.Weight) && update.OverlayUpdate != int(lo.FromPtr(limit.Limit)) {
+			return true
+		}
+	}
 	return false
 }
 

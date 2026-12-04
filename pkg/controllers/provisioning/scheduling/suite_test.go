@@ -45,14 +45,18 @@ import (
 	"k8s.io/csi-translation-lib/plugins"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	fakeClient "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"sigs.k8s.io/karpenter/pkg/state/virtualpods"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	apisv1alpha1 "sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
+	"sigs.k8s.io/karpenter/pkg/cloudprovider/overlay"
 	"sigs.k8s.io/karpenter/pkg/controllers/dynamicresources/deviceallocation"
+	"sigs.k8s.io/karpenter/pkg/controllers/nodeoverlay"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
 	"sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
 	"sigs.k8s.io/karpenter/pkg/controllers/state"
@@ -3112,6 +3116,44 @@ var _ = Context("Scheduling", func() {
 				// each node supports 10 attachments, so 100 pods with one PVC each require 10 nodes which
 				// should all be created in a single scheduling loop
 				Expect(nodeList.Items).To(HaveLen(10))
+			})
+			It("should launch enough nodes for all pods in a single scheduling loop when a NodeOverlay sets the limit", func() {
+				cloudProvider.InstanceTypes[0].VolumeAttachmentLimits = map[string]int{csiProvider: 26}
+				nodeOverlay := test.NodeOverlay(apisv1alpha1.NodeOverlay{
+					Spec: apisv1alpha1.NodeOverlaySpec{
+						Requirements: []apisv1alpha1.NodeSelectorRequirement{
+							{Key: v1.NodePoolLabelKey, Operator: corev1.NodeSelectorOpIn, Values: []string{nodePool.Name}},
+						},
+						VolumeAttachmentLimits: []apisv1alpha1.VolumeAttachmentLimit{{Driver: csiProvider, Limit: new(int32(4))}},
+						Weight:                 new(int32(10)),
+					},
+				})
+				ExpectApplied(ctx, env.Client, nodePool, storageClass, nodeOverlay)
+				overlayStore := nodeoverlay.NewInstanceTypeStore()
+				ExpectReconciled(ctx, nodeoverlay.NewController(env.Clock, env.Client, cloudProvider, overlayStore, cluster), reconcile.Request{})
+				overlayCtx := options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{NodeOverlay: new(true)}}))
+				overlayCloudProvider := overlay.Decorate(cloudProvider, env.Client, overlayStore)
+				overlayProv := provisioning.NewProvisioner(env.Client, events.NewRecorder(&record.FakeRecorder{}), overlayCloudProvider, cluster, env.Clock, deviceallocation.NewController(env.Client), virtualpods.NewVirtualPodCache(env.Client), predictionStore)
+				var pods []*corev1.Pod
+				for i := range 50 {
+					pvc := test.PersistentVolumeClaim(test.PersistentVolumeClaimOptions{
+						StorageClassName: new("my-storage-class"),
+						ObjectMeta:       metav1.ObjectMeta{Name: fmt.Sprintf("my-claim-%d", i)},
+					})
+					ExpectApplied(ctx, env.Client, pvc)
+					pods = append(pods, test.UnschedulablePod(test.PodOptions{
+						PersistentVolumeClaims: []string{pvc.Name},
+					}))
+				}
+				ExpectProvisioned(overlayCtx, env.Client, cluster, overlayCloudProvider, overlayProv, pods...)
+				for _, pod := range pods {
+					ExpectScheduled(ctx, env.Client, pod)
+				}
+				var nodeList corev1.NodeList
+				Expect(env.Client.List(ctx, &nodeList)).To(Succeed())
+				// the overlay lowers the limit from 26 to 4, so 50 pods with one PVC each require 13 nodes which
+				// should all be created in a single scheduling loop
+				Expect(nodeList.Items).To(HaveLen(13))
 			})
 			DescribeTable("should use instance type limits until the CSINode driver is published",
 				func(registered bool) {

@@ -374,4 +374,43 @@ var _ = Describe("CEL/Validation", func() {
 			Expect(nodeOverlay.RuntimeValidate(ctx)).ToNot(Succeed())
 		})
 	})
+	Context("VolumeAttachmentLimits", func() {
+		It("should allow volume attachment limits", func() {
+			nodeOverlay.Spec.VolumeAttachmentLimits = []VolumeAttachmentLimit{
+				{Driver: "ebs.csi.aws.com", Limit: new(int32(4))},
+				{Driver: "efs.csi.aws.com", Limit: new(int32(0))},
+			}
+			Expect(env.Client.Create(ctx, nodeOverlay)).To(Succeed())
+			Expect(nodeOverlay.RuntimeValidate(ctx)).To(Succeed())
+		})
+		It("should not allow an empty driver", func() {
+			nodeOverlay.Spec.VolumeAttachmentLimits = []VolumeAttachmentLimit{
+				{Driver: "", Limit: new(int32(4))},
+			}
+			Expect(env.Client.Create(ctx, nodeOverlay)).ToNot(Succeed())
+			Expect(nodeOverlay.RuntimeValidate(ctx)).ToNot(Succeed())
+		})
+		It("should not allow a duplicate driver", func() {
+			nodeOverlay.Spec.VolumeAttachmentLimits = []VolumeAttachmentLimit{
+				{Driver: "ebs.csi.aws.com", Limit: new(int32(4))},
+				{Driver: "ebs.csi.aws.com", Limit: new(int32(4))},
+			}
+			Expect(env.Client.Create(ctx, nodeOverlay)).ToNot(Succeed())
+			Expect(nodeOverlay.RuntimeValidate(ctx)).ToNot(Succeed())
+		})
+		It("should not allow a negative limit", func() {
+			nodeOverlay.Spec.VolumeAttachmentLimits = []VolumeAttachmentLimit{
+				{Driver: "ebs.csi.aws.com", Limit: new(int32(-1))},
+			}
+			Expect(env.Client.Create(ctx, nodeOverlay)).ToNot(Succeed())
+			Expect(nodeOverlay.RuntimeValidate(ctx)).ToNot(Succeed())
+		})
+		It("should not allow a missing limit", func() {
+			nodeOverlay.Spec.VolumeAttachmentLimits = []VolumeAttachmentLimit{
+				{Driver: "ebs.csi.aws.com"},
+			}
+			Expect(env.Client.Create(ctx, nodeOverlay)).ToNot(Succeed())
+			Expect(nodeOverlay.RuntimeValidate(ctx)).ToNot(Succeed())
+		})
+	})
 })
