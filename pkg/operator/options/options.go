@@ -112,7 +112,7 @@ var (
 		Name:    "NodeOverlay",
 		Default: false,
 		Stage:   docs.Alpha,
-		Help: "Enables the NodeOverlay API. Karpenter applies NodeOverlay price and capacity adjustments to " +
+		Help: "Enables the NodeOverlay API. Karpenter applies NodeOverlay price, capacity and volume attachment limit adjustments to " +
 			"instance types when scheduling.",
 	}
 	StaticCapacityFeatureGate = FeatureGate{
