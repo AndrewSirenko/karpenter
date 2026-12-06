@@ -19,11 +19,13 @@ package node_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/karpenter/pkg/apis"
@@ -65,7 +67,7 @@ var _ = BeforeSuite(func() {
 	clusterCost := cost.NewClusterCost(ctx, cloudProvider, env.Client)
 	nodeController = informer.NewNodeController(env.Client, cluster)
 	nodeClaimController = informer.NewNodeClaimController(env.Client, cloudProvider, cluster, clusterCost)
-	metricsStateController = node.NewController(cluster)
+	metricsStateController = node.NewController(env.Clock, cluster)
 })
 
 var _ = AfterSuite(func() {
@@ -166,5 +168,97 @@ var _ = Describe("Node Metrics", func() {
 			"node_name": node.GetName(),
 		})
 		Expect(found).To(BeFalse())
+	})
+	Context("Expiration", func() {
+		var nodeClaim *v1.NodeClaim
+		var managedNode *corev1.Node
+
+		BeforeEach(func() {
+			nodeClaim = test.NodeClaim(v1.NodeClaim{
+				Spec: v1.NodeClaimSpec{
+					ExpireAfter:            v1.MustParseNillableDuration("1h"),
+					TerminationGracePeriod: &metav1.Duration{Duration: 30 * time.Minute},
+				},
+				Status: v1.NodeClaimStatus{
+					ProviderID:  test.RandomProviderID(),
+					Allocatable: resources,
+				},
+			})
+			managedNode = test.Node(test.NodeOptions{
+				ProviderID:  nodeClaim.Status.ProviderID,
+				Allocatable: resources,
+			})
+		})
+		reconcileAt := func(offset time.Duration) {
+			ExpectApplied(ctx, env.Client, managedNode, nodeClaim)
+			ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeController, nodeClaimController, []*corev1.Node{managedNode}, []*v1.NodeClaim{nodeClaim})
+			nodeClaim = ExpectExists(ctx, env.Client, nodeClaim)
+			env.Clock.SetTime(nodeClaim.CreationTimestamp.Add(offset))
+			ExpectSingletonReconciled(ctx, metricsStateController)
+		}
+		findGauge := func(name string) (float64, bool) {
+			metric, found := FindMetricWithLabelValues(name, map[string]string{"node_name": managedNode.GetName()})
+			if !found {
+				return 0, false
+			}
+			return metric.GetGauge().GetValue(), true
+		}
+
+		It("should report seconds until expiration and forced termination", func() {
+			reconcileAt(10 * time.Minute)
+			v, found := findGauge("karpenter_nodes_time_until_expiration_seconds")
+			Expect(found).To(BeTrue())
+			Expect(v).To(BeNumerically("==", (50 * time.Minute).Seconds()))
+			v, found = findGauge("karpenter_nodes_time_until_forced_termination_seconds")
+			Expect(found).To(BeTrue())
+			Expect(v).To(BeNumerically("==", (80 * time.Minute).Seconds()))
+		})
+		It("should report negative values once the node is past its deadlines", func() {
+			reconcileAt(2 * time.Hour)
+			v, found := findGauge("karpenter_nodes_time_until_expiration_seconds")
+			Expect(found).To(BeTrue())
+			Expect(v).To(BeNumerically("==", -time.Hour.Seconds()))
+			v, found = findGauge("karpenter_nodes_time_until_forced_termination_seconds")
+			Expect(found).To(BeTrue())
+			Expect(v).To(BeNumerically("==", -(30 * time.Minute).Seconds()))
+		})
+		It("should not report forced termination without a terminationGracePeriod", func() {
+			nodeClaim.Spec.TerminationGracePeriod = nil
+			reconcileAt(10 * time.Minute)
+			_, found := findGauge("karpenter_nodes_time_until_expiration_seconds")
+			Expect(found).To(BeTrue())
+			_, found = findGauge("karpenter_nodes_time_until_forced_termination_seconds")
+			Expect(found).To(BeFalse())
+		})
+		It("should not report either metric when expireAfter is Never", func() {
+			nodeClaim.Spec.ExpireAfter = v1.MustParseNillableDuration("Never")
+			reconcileAt(10 * time.Minute)
+			_, found := findGauge("karpenter_nodes_time_until_expiration_seconds")
+			Expect(found).To(BeFalse())
+			_, found = findGauge("karpenter_nodes_time_until_forced_termination_seconds")
+			Expect(found).To(BeFalse())
+		})
+		It("should not report either metric for nodes without a NodeClaim", func() {
+			ExpectApplied(ctx, env.Client, node)
+			ExpectReconcileSucceeded(ctx, nodeController, client.ObjectKeyFromObject(node))
+			ExpectSingletonReconciled(ctx, metricsStateController)
+			for _, name := range []string{"karpenter_nodes_time_until_expiration_seconds", "karpenter_nodes_time_until_forced_termination_seconds"} {
+				_, found := FindMetricWithLabelValues(name, map[string]string{"node_name": node.GetName()})
+				Expect(found).To(BeFalse())
+			}
+		})
+		It("should remove both metrics when the node is deleted", func() {
+			reconcileAt(10 * time.Minute)
+			_, found := findGauge("karpenter_nodes_time_until_expiration_seconds")
+			Expect(found).To(BeTrue())
+
+			ExpectDeleted(ctx, env.Client, managedNode)
+			ExpectReconcileSucceeded(ctx, nodeController, client.ObjectKeyFromObject(managedNode))
+			ExpectSingletonReconciled(ctx, metricsStateController)
+			_, found = findGauge("karpenter_nodes_time_until_expiration_seconds")
+			Expect(found).To(BeFalse())
+			_, found = findGauge("karpenter_nodes_time_until_forced_termination_seconds")
+			Expect(found).To(BeFalse())
+		})
 	})
 })
