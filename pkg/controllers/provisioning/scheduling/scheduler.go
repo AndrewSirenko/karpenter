@@ -169,7 +169,10 @@ func NewScheduler(
 	}
 
 	// if any of the nodePools add a taint with a prefer no schedule effect, we add a toleration for the taint
-	// during preference relaxation
+	// during preference relaxation. This is the last relaxation, so it only applies once a pod can't schedule
+	// anywhere else, including on a new NodeClaim. The toleration covers every PreferNoSchedule taint, so it also
+	// opens up soft-tainted existing nodes, in provisioning and consolidation alike. Otherwise ExistingNode.CanAdd
+	// treats PreferNoSchedule as blocking. https://github.com/kubernetes-sigs/karpenter/issues/3722
 	toleratePreferNoSchedule := false
 	for _, np := range nodePools {
 		for _, taint := range np.Spec.Template.Spec.Taints {

@@ -82,7 +82,11 @@ func NewExistingNode(n *state.StateNode, topology *Topology, taints []v1.Taint, 
 // based on the taints/tolerations, volume requirements, host port compatibility,
 // requirements, resources, and topology requirements
 func (n *ExistingNode) CanAdd(ctx context.Context, pod *v1.Pod, podData *PodData, volumes scheduling.Volumes, allocator *dynamicresources.Allocator) (updatedRequirements scheduling.Requirements, allocationResult *dynamicresources.AllocationResult, err error) {
-	// Check Taints
+	// Check Taints. Unlike kube-scheduler, PreferNoSchedule taints block here unless tolerated, in both provisioning and
+	// consolidation simulations. This is intentional: provisioning won't pack onto soft-tainted capacity, so a
+	// consolidation that relies on it would push pods onto nodes they're meant to avoid, or lead to scaling up again
+	// just after scaling down. Preference relaxation can still add a toleration, see NewScheduler.
+	// https://github.com/kubernetes-sigs/karpenter/issues/3722
 	if err := scheduling.Taints(n.cachedTaints).ToleratesPod(pod); err != nil {
 		return nil, nil, err
 	}

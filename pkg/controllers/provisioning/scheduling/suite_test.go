@@ -2660,6 +2660,57 @@ var _ = Context("Scheduling", func() {
 			scheduledNode := ExpectScheduled(ctx, env.Client, pod)
 			Expect(node.Name).To(Equal(scheduledNode.Name))
 		})
+		Context("PreferNoSchedule Taints", func() {
+			var node *corev1.Node
+			BeforeEach(func() {
+				ctx = options.ToContext(ctx, test.Options(test.OptionsFields{PreferencePolicy: lo.ToPtr(options.PreferencePolicyRespect)}))
+				node = test.Node(test.NodeOptions{
+					Taints: []corev1.Taint{{Key: "foo", Value: "bar", Effect: corev1.TaintEffectPreferNoSchedule}},
+					Allocatable: corev1.ResourceList{
+						corev1.ResourceCPU:    resource.MustParse("10"),
+						corev1.ResourceMemory: resource.MustParse("10Gi"),
+						corev1.ResourcePods:   resource.MustParse("110"),
+					},
+				})
+				ExpectApplied(ctx, env.Client, node)
+				ExpectMakeNodesInitialized(ctx, env.Client, env.Clock, node)
+				ExpectReconcileSucceeded(ctx, nodeStateController, client.ObjectKeyFromObject(node))
+			})
+			// https://github.com/kubernetes-sigs/karpenter/issues/3722
+			It("should not schedule a pod to an existing node with an untolerated PreferNoSchedule taint when no NodePool has one", func() {
+				ExpectApplied(ctx, env.Client, nodePool)
+				pod := test.UnschedulablePod(test.PodOptions{ResourceRequirements: corev1.ResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m")},
+				}})
+				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+				scheduledNode := ExpectScheduled(ctx, env.Client, pod)
+				Expect(scheduledNode.Name).ToNot(Equal(node.Name))
+				Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(1))
+			})
+			It("should schedule a pod to an existing node with a PreferNoSchedule taint after relaxing when a NodePool has one", func() {
+				nodePool.Spec.Template.Spec.Taints = []corev1.Taint{{Key: "baz", Value: "qux", Effect: corev1.TaintEffectPreferNoSchedule}}
+				ExpectApplied(ctx, env.Client, nodePool)
+				pod := test.UnschedulablePod(test.PodOptions{ResourceRequirements: corev1.ResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m")},
+				}})
+				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+				scheduledNode := ExpectScheduled(ctx, env.Client, pod)
+				Expect(scheduledNode.Name).To(Equal(node.Name))
+				Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(0))
+			})
+			It("should schedule a pod that tolerates the PreferNoSchedule taint to the existing node", func() {
+				ExpectApplied(ctx, env.Client, nodePool)
+				pod := test.UnschedulablePod(test.PodOptions{
+					Tolerations: []corev1.Toleration{{Key: "foo", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectPreferNoSchedule}},
+					ResourceRequirements: corev1.ResourceRequirements{
+						Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m")},
+					},
+				})
+				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+				scheduledNode := ExpectScheduled(ctx, env.Client, pod)
+				Expect(scheduledNode.Name).To(Equal(node.Name))
+			})
+		})
 		It("should schedule multiple pods to an existing node unowned by Karpenter", func() {
 			node := test.Node(test.NodeOptions{
 				Allocatable: corev1.ResourceList{
