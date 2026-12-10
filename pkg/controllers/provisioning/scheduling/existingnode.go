@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/samber/lo"
 	v1 "k8s.io/api/core/v1"
 
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
@@ -33,6 +34,9 @@ type ExistingNode struct {
 	*state.StateNode
 	cachedAvailable v1.ResourceList // Cache so we don't have to re-subtract resources on the StateNode every time
 	cachedTaints    []v1.Taint      // Cache so we don't hae to re-construct the taints each time we attempt to schedule a pod
+	// hardTaints are the taints that block a pod from scheduling to this node. Under PreferencePolicyIgnore they're
+	// cachedTaints without PreferNoSchedule taints, like kube-scheduler. Otherwise they're cachedTaints.
+	hardTaints []v1.Taint
 
 	Pods                    []*v1.Pod
 	topology                *Topology
@@ -44,7 +48,7 @@ type ExistingNode struct {
 	instanceType *cloudprovider.InstanceType
 }
 
-func NewExistingNode(n *state.StateNode, topology *Topology, taints []v1.Taint, daemonResources v1.ResourceList, instanceType *cloudprovider.InstanceType, isUnderConsolidateAfter bool) *ExistingNode {
+func NewExistingNode(n *state.StateNode, topology *Topology, taints []v1.Taint, daemonResources v1.ResourceList, instanceType *cloudprovider.InstanceType, isUnderConsolidateAfter bool, preferencePolicy PreferencePolicy) *ExistingNode {
 	// The state node passed in here must be a deep copy from cluster state as we modify it
 	if instanceType != nil {
 		for driver, limit := range instanceType.VolumeAttachmentLimits {
@@ -67,11 +71,15 @@ func NewExistingNode(n *state.StateNode, topology *Topology, taints []v1.Taint, 
 		StateNode:               n,
 		cachedAvailable:         available,
 		cachedTaints:            taints,
+		hardTaints:              taints,
 		topology:                topology,
 		remainingResources:      resources.Subtract(available, daemonResources),
 		requirements:            scheduling.NewLabelRequirements(n.Labels()),
 		isUnderConsolidateAfter: isUnderConsolidateAfter,
 		instanceType:            instanceType,
+	}
+	if preferencePolicy == PreferencePolicyIgnore {
+		node.hardTaints = lo.Reject(taints, func(t v1.Taint, _ int) bool { return t.Effect == v1.TaintEffectPreferNoSchedule })
 	}
 	node.requirements.Add(scheduling.NewRequirement(v1.LabelHostname, v1.NodeSelectorOpIn, n.HostName()))
 	topology.Register(v1.LabelHostname, n.HostName())
@@ -82,8 +90,13 @@ func NewExistingNode(n *state.StateNode, topology *Topology, taints []v1.Taint, 
 // based on the taints/tolerations, volume requirements, host port compatibility,
 // requirements, resources, and topology requirements
 func (n *ExistingNode) CanAdd(ctx context.Context, pod *v1.Pod, podData *PodData, volumes scheduling.Volumes, allocator *dynamicresources.Allocator) (updatedRequirements scheduling.Requirements, allocationResult *dynamicresources.AllocationResult, err error) {
-	// Check Taints
-	if err := scheduling.Taints(n.cachedTaints).ToleratesPod(pod); err != nil {
+	// Check Taints. Under PreferencePolicyRespect, unlike kube-scheduler, PreferNoSchedule taints block here unless
+	// tolerated, in both provisioning and consolidation simulations. This is intentional: provisioning won't pack onto
+	// soft-tainted capacity, so a consolidation that relies on it would push pods onto nodes they're meant to avoid, or
+	// lead to scaling up again just after scaling down. Preference relaxation can still add a toleration, see
+	// NewScheduler. Under PreferencePolicyIgnore they don't block, like kube-scheduler.
+	// https://github.com/kubernetes-sigs/karpenter/issues/3722
+	if err := scheduling.Taints(n.hardTaints).ToleratesPod(pod); err != nil {
 		return nil, nil, err
 	}
 	// determine the host ports that will be used if the pod schedules

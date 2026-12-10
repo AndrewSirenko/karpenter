@@ -87,8 +87,8 @@ const (
 	// these requirements one at a time until it is able to schedule the pod
 	PreferencePolicyRespect PreferencePolicy = iota
 	// PreferencePolicyIgnore indicates to the scheduler that it should ignore all preference requirements and
-	// topologies. Preferences include preferredDuringSchedulingIgnoredDuringExecution affinities and ScheduleAnyways
-	// topologySpreadConstraints
+	// topologies. Preferences include preferredDuringSchedulingIgnoredDuringExecution affinities, ScheduleAnyways
+	// topologySpreadConstraints, and PreferNoSchedule taints on existing nodes
 	PreferencePolicyIgnore
 )
 
@@ -169,7 +169,10 @@ func NewScheduler(
 	}
 
 	// if any of the nodePools add a taint with a prefer no schedule effect, we add a toleration for the taint
-	// during preference relaxation
+	// during preference relaxation. This is the last relaxation, so it only applies once a pod can't schedule
+	// anywhere else, including on a new NodeClaim. The toleration covers every PreferNoSchedule taint, so it also
+	// opens up soft-tainted existing nodes, in provisioning and consolidation alike. Otherwise ExistingNode.CanAdd
+	// treats PreferNoSchedule as blocking, unless PreferencePolicyIgnore is set. https://github.com/kubernetes-sigs/karpenter/issues/3722
 	toleratePreferNoSchedule := false
 	for _, np := range nodePools {
 		for _, taint := range np.Spec.Template.Spec.Taints {
@@ -838,7 +841,7 @@ func (s *Scheduler) calculateExistingNodeClaims(ctx context.Context, stateNodes 
 		taints := node.Taints()
 		daemons := s.getCompatibleDaemonPods(ctx, node, taints, daemonSetPods)
 		isUnderConsolidateAfter := enforceConsolidateAfter && disruption.IsUnderConsolidateAfter(nodePoolMap[node.Name()], node.NodeClaim, s.clock)
-		s.existingNodes = append(s.existingNodes, NewExistingNode(node, s.topology, taints, resources.RequestsForPods(daemons...), s.instanceTypeForNode(node), isUnderConsolidateAfter))
+		s.existingNodes = append(s.existingNodes, NewExistingNode(node, s.topology, taints, resources.RequestsForPods(daemons...), s.instanceTypeForNode(node), isUnderConsolidateAfter, s.preferencePolicy))
 		s.updateRemainingResources(node)
 	}
 	s.sortExistingNodes()

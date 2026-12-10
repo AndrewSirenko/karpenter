@@ -2738,6 +2738,88 @@ var _ = Describe("Consolidation", func() {
 			// and delete the old one
 			ExpectNotFound(ctx, env.Client, nodeClaims[0], nodes[0])
 		})
+		Context("PreferNoSchedule Taints", func() {
+			var unmanagedNode *corev1.Node
+			var pods []*corev1.Pod
+			BeforeEach(func() {
+				ctx = options.ToContext(ctx, test.Options(test.OptionsFields{
+					PreferencePolicy: lo.ToPtr(options.PreferencePolicyRespect),
+					FeatureGates:     test.FeatureGates{SpotToSpotConsolidation: new(true)},
+				}))
+				unmanagedNode = test.Node(test.NodeOptions{
+					ProviderID: test.RandomProviderID(),
+					Taints:     []corev1.Taint{{Key: "foo", Value: "bar", Effect: corev1.TaintEffectPreferNoSchedule}},
+					Allocatable: map[corev1.ResourceName]resource.Quantity{
+						corev1.ResourceCPU:  resource.MustParse("32"),
+						corev1.ResourcePods: resource.MustParse("100"),
+					},
+				})
+				rs := test.ReplicaSet()
+				ExpectApplied(ctx, env.Client, rs)
+				pods = test.Pods(3, test.PodOptions{
+					ObjectMeta: metav1.ObjectMeta{Labels: labels,
+						OwnerReferences: []metav1.OwnerReference{
+							{
+								APIVersion:         "apps/v1",
+								Kind:               "ReplicaSet",
+								Name:               rs.Name,
+								UID:                rs.UID,
+								Controller:         new(true),
+								BlockOwnerDeletion: new(true),
+							},
+						},
+					},
+				})
+				ExpectApplied(ctx, env.Client, rs, pods[0], pods[1], pods[2])
+			})
+			// https://github.com/kubernetes-sigs/karpenter/issues/3722
+			It("won't delete nodes when the only capacity that can fit pods has an untolerated PreferNoSchedule taint", func() {
+				ExpectApplied(ctx, env.Client, nodeClaims[0], nodes[0], unmanagedNode, nodePool)
+				for _, p := range pods {
+					ExpectManualBinding(ctx, env.Client, p, nodes[0])
+				}
+				ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeStateController, nodeClaimStateController, []*corev1.Node{nodes[0], unmanagedNode}, []*v1.NodeClaim{nodeClaims[0]})
+				ExpectSingletonReconciled(ctx, disruptionController)
+
+				Expect(queue.GetCommands()).To(HaveLen(0))
+				Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(1))
+				Expect(ExpectNodes(ctx, env.Client)).To(HaveLen(2))
+				ExpectExists(ctx, env.Client, nodeClaims[0])
+			})
+			It("can delete nodes onto PreferNoSchedule capacity after relaxing, when a NodePool has a PreferNoSchedule taint", func() {
+				nodePool.Spec.Template.Spec.Taints = []corev1.Taint{{Key: "baz", Value: "qux", Effect: corev1.TaintEffectPreferNoSchedule}}
+				ExpectApplied(ctx, env.Client, nodeClaims[0], nodes[0], unmanagedNode, nodePool)
+				for _, p := range pods {
+					ExpectManualBinding(ctx, env.Client, p, nodes[0])
+				}
+				ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeStateController, nodeClaimStateController, []*corev1.Node{nodes[0], unmanagedNode}, []*v1.NodeClaim{nodeClaims[0]})
+				ExpectSingletonReconciled(ctx, disruptionController)
+				ExpectObjectReconciled(ctx, env.Client, queue, nodeClaims[0])
+				ExpectNodeClaimsCascadeDeletion(ctx, env.Client, nodeClaims[0])
+
+				Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(0))
+				Expect(ExpectNodes(ctx, env.Client)).To(HaveLen(1))
+				ExpectNotFound(ctx, env.Client, nodeClaims[0], nodes[0])
+			})
+			It("can delete nodes onto capacity with an untolerated PreferNoSchedule taint under PreferencePolicy=Ignore", func() {
+				ctx = options.ToContext(ctx, test.Options(test.OptionsFields{
+					PreferencePolicy: lo.ToPtr(options.PreferencePolicyIgnore),
+					FeatureGates:     test.FeatureGates{SpotToSpotConsolidation: new(true)},
+				}))
+				ExpectApplied(ctx, env.Client, nodeClaims[0], nodes[0], unmanagedNode, nodePool)
+				for _, p := range pods {
+					ExpectManualBinding(ctx, env.Client, p, nodes[0])
+				}
+				ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeStateController, nodeClaimStateController, []*corev1.Node{nodes[0], unmanagedNode}, []*v1.NodeClaim{nodeClaims[0]})
+				ExpectSingletonReconciled(ctx, disruptionController)
+				ExpectObjectReconciled(ctx, env.Client, queue, nodeClaims[0])
+				ExpectNodeClaimsCascadeDeletion(ctx, env.Client, nodeClaims[0])
+
+				Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(0))
+				Expect(ExpectNodes(ctx, env.Client)).To(HaveLen(1))
+				ExpectNotFound(ctx, env.Client, nodeClaims[0], nodes[0])
+			})
+		})
 		It("can delete nodes, considers PDB", func() {
 			// create our RS so we can link a pod to it
 			rs := test.ReplicaSet()
