@@ -21,6 +21,7 @@ import (
 
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -93,6 +94,16 @@ type NodeOverlaySpec struct {
 	// +listType=atomic
 	// +optional
 	VolumeAttachmentLimits []VolumeAttachmentLimit `json:"volumeAttachmentLimits,omitempty"`
+	// storageCapacity overrides the storage each listed node-local CSI driver can provision on nodes of the matched
+	// instance types. Karpenter only places pods on a node while the total size of their claims for a driver fits
+	// in its capacity. Drivers that are not listed keep the capacity reported by the cloud provider. A driver with no
+	// capacity from the cloud provider or from an overlay is not constrained. A capacity of zero means the driver
+	// cannot provision storage on the matched instance types.
+	// +kubebuilder:validation:XValidation:message="driver must be unique",rule="self.all(x, self.exists_one(y, y.driver == x.driver))"
+	// +kubebuilder:validation:MaxItems:=32
+	// +listType=atomic
+	// +optional
+	StorageCapacity []StorageCapacity `json:"storageCapacity,omitempty"`
 	//nolint:kubeapilinter
 	// Weight defines the priority of this NodeOverlay when overriding node attributes.
 	// NodeOverlays with higher numerical weights take precedence over those with lower weights.
@@ -117,6 +128,19 @@ type VolumeAttachmentLimit struct {
 	// +kubebuilder:validation:Minimum:=0
 	// +required
 	Limit *int32 `json:"limit,omitempty"`
+}
+
+// StorageCapacity is the storage a node-local CSI driver can provision on a node.
+type StorageCapacity struct {
+	// driver is the name of the CSI driver, matching the provisioner of the claims' StorageClass.
+	// +kubebuilder:validation:XValidation:message="driver must not be empty",rule="self != ''"
+	// +kubebuilder:validation:MinLength:=1
+	// +kubebuilder:validation:MaxLength:=63
+	// +required
+	Driver string `json:"driver,omitempty"`
+	// capacity is the total size of the volumes the driver can provision on a node.
+	// +required
+	Capacity *resource.Quantity `json:"capacity,omitempty"`
 }
 
 // +kubebuilder:object:root=true

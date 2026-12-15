@@ -21,6 +21,7 @@ limitations under the License.
 package scheduling
 
 import (
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	netx "net"
@@ -151,6 +152,21 @@ func (in *VolumeUsage) DeepCopyInto(out *VolumeUsage) {
 		*out = make(sets.Set[string], len(*in))
 		for key, val := range *in {
 			(*out)[key] = val
+		}
+	}
+	out.storage = in.storage.DeepCopy()
+	if in.podStorage != nil {
+		in, out := &in.podStorage, &out.podStorage
+		*out = make(map[types.NamespacedName]StorageRequests, len(*in))
+		for key, val := range *in {
+			(*out)[key] = val.DeepCopy()
+		}
+	}
+	if in.storageCapacity != nil {
+		in, out := &in.storageCapacity, &out.storageCapacity
+		*out = make(map[string]resource.Quantity, len(*in))
+		for key, val := range *in {
+			(*out)[key] = val.DeepCopy()
 		}
 	}
 }

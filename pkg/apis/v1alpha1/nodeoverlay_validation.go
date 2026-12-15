@@ -28,7 +28,7 @@ import (
 
 // RuntimeValidate will be used to validate any part of the CRD that can not be validated at CRD creation
 func (in *NodeOverlay) RuntimeValidate(ctx context.Context) error {
-	return multierr.Combine(in.Spec.validateRequirements(ctx), in.Spec.validateCapacity(), in.Spec.validateVolumeAttachmentLimits())
+	return multierr.Combine(in.Spec.validateRequirements(ctx), in.Spec.validateCapacity(), in.Spec.validateVolumeAttachmentLimits(), in.Spec.validateStorageCapacity())
 }
 
 // This function is used by the NodeOverlay validation webhook to verify the nodeoverlay requirements.
@@ -67,6 +67,23 @@ func (in *NodeOverlaySpec) validateVolumeAttachmentLimits() (errs error) {
 		drivers[limit.Driver] = struct{}{}
 		if limit.Limit == nil || *limit.Limit < 0 {
 			errs = multierr.Append(errs, fmt.Errorf("invalid volumeAttachmentLimits: limit for driver %s must be greater than or equal to 0", limit.Driver))
+		}
+	}
+	return errs
+}
+
+func (in *NodeOverlaySpec) validateStorageCapacity() (errs error) {
+	drivers := map[string]struct{}{}
+	for _, c := range in.StorageCapacity {
+		if c.Driver == "" {
+			errs = multierr.Append(errs, fmt.Errorf("invalid storageCapacity: driver must not be empty"))
+		}
+		if _, ok := drivers[c.Driver]; ok {
+			errs = multierr.Append(errs, fmt.Errorf("invalid storageCapacity: driver %s must be unique", c.Driver))
+		}
+		drivers[c.Driver] = struct{}{}
+		if c.Capacity == nil || c.Capacity.Sign() < 0 {
+			errs = multierr.Append(errs, fmt.Errorf("invalid storageCapacity: capacity for driver %s must be greater than or equal to 0", c.Driver))
 		}
 	}
 	return errs

@@ -21,6 +21,7 @@ import (
 
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/sets"
 
 	"sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
@@ -43,10 +44,16 @@ type volumeAttachmentLimitUpdate struct {
 	weight        *int32
 }
 
+type storageCapacityUpdate struct {
+	OverlayUpdate resource.Quantity
+	weight        *int32
+}
+
 type instanceTypeUpdate struct {
 	Price                  map[string]*priceUpdate
 	Capacity               *capacityUpdate
 	VolumeAttachmentLimits map[string]*volumeAttachmentLimitUpdate
+	StorageCapacity        map[string]*storageCapacityUpdate
 }
 type InstanceTypeStore struct {
 	store atomic.Pointer[internalInstanceTypeStore]
@@ -137,6 +144,7 @@ func (s *internalInstanceTypeStore) apply(nodePoolName string, it *cloudprovider
 		Requirements:           it.Requirements, // Shared - never modified
 		Overhead:               it.Overhead,     // Shared - never modified
 		VolumeAttachmentLimits: it.VolumeAttachmentLimits,
+		StorageCapacity:        it.StorageCapacity,
 		DynamicResources:       it.DynamicResources,  // Shared - never modified
 		AttributeBindings:      it.AttributeBindings, // Shared - never modified
 		Capacity:               it.Capacity,
@@ -150,6 +158,12 @@ func (s *internalInstanceTypeStore) apply(nodePoolName string, it *cloudprovider
 
 	if len(instanceTypeUpdate.VolumeAttachmentLimits) != 0 {
 		overriddenInstanceType.VolumeAttachmentLimits = lo.Assign(it.VolumeAttachmentLimits, lo.MapValues(instanceTypeUpdate.VolumeAttachmentLimits, func(u *volumeAttachmentLimitUpdate, _ string) int {
+			return u.OverlayUpdate
+		}))
+	}
+
+	if len(instanceTypeUpdate.StorageCapacity) != 0 {
+		overriddenInstanceType.StorageCapacity = lo.Assign(it.StorageCapacity, lo.MapValues(instanceTypeUpdate.StorageCapacity, func(u *storageCapacityUpdate, _ string) resource.Quantity {
 			return u.OverlayUpdate
 		}))
 	}
@@ -301,6 +315,54 @@ func (i *internalInstanceTypeStore) isVolumeAttachmentLimitUpdateConflicting(nod
 		}
 		// IMPORTANT: This logic assumes NodeOverlays are processed in descending order by weight.
 		if lo.FromPtr(update.weight) == lo.FromPtr(nodeOverlay.Spec.Weight) && update.OverlayUpdate != int(lo.FromPtr(limit.Limit)) {
+			return true
+		}
+	}
+	return false
+}
+
+// updateInstanceTypeStorageCapacity adds the storage capacity of a NodeOverlay to the associated instance type.
+// Drivers already set by a higher weight NodeOverlay are left unchanged.
+// NOTE: This method does not perform conflict validation. The callee must check for conflicts first.
+func (i *internalInstanceTypeStore) updateInstanceTypeStorageCapacity(nodePoolName string, instanceTypeName string, nodeOverlay v1alpha1.NodeOverlay) {
+	if len(nodeOverlay.Spec.StorageCapacity) == 0 {
+		return
+	}
+	if _, ok := i.updates[nodePoolName]; !ok {
+		i.updates[nodePoolName] = map[string]*instanceTypeUpdate{}
+	}
+	if _, ok := i.updates[nodePoolName][instanceTypeName]; !ok {
+		i.updates[nodePoolName][instanceTypeName] = &instanceTypeUpdate{Price: map[string]*priceUpdate{}, Capacity: &capacityUpdate{OverlayUpdate: corev1.ResourceList{}}}
+	}
+	update := i.updates[nodePoolName][instanceTypeName]
+	if update.StorageCapacity == nil {
+		update.StorageCapacity = map[string]*storageCapacityUpdate{}
+	}
+	for _, c := range nodeOverlay.Spec.StorageCapacity {
+		if _, found := update.StorageCapacity[c.Driver]; found {
+			continue
+		}
+		update.StorageCapacity[c.Driver] = &storageCapacityUpdate{
+			OverlayUpdate: lo.FromPtr(c.Capacity),
+			weight:        nodeOverlay.Spec.Weight,
+		}
+	}
+}
+
+// isStorageCapacityUpdateConflicting returns true when a NodeOverlay of the same weight already set a different
+// storage capacity for one of the overlay's drivers.
+func (i *internalInstanceTypeStore) isStorageCapacityUpdateConflicting(nodePoolName string, instanceTypeName string, nodeOverlay v1alpha1.NodeOverlay) bool {
+	instanceTypeUpdate, ok := i.updates[nodePoolName][instanceTypeName]
+	if !ok {
+		return false
+	}
+	for _, c := range nodeOverlay.Spec.StorageCapacity {
+		update, found := instanceTypeUpdate.StorageCapacity[c.Driver]
+		if !found {
+			continue
+		}
+		// IMPORTANT: This logic assumes NodeOverlays are processed in descending order by weight.
+		if lo.FromPtr(update.weight) == lo.FromPtr(nodeOverlay.Spec.Weight) && update.OverlayUpdate.Cmp(lo.FromPtr(c.Capacity)) != 0 {
 			return true
 		}
 	}

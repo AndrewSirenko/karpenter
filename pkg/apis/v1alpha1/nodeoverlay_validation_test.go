@@ -23,6 +23,7 @@ import (
 	"github.com/Pallinder/go-randomdata"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -410,6 +411,38 @@ var _ = Describe("CEL/Validation", func() {
 				{Driver: "ebs.csi.aws.com"},
 			}
 			Expect(env.Client.Create(ctx, nodeOverlay)).ToNot(Succeed())
+			Expect(nodeOverlay.RuntimeValidate(ctx)).ToNot(Succeed())
+		})
+	})
+	Context("StorageCapacity", func() {
+		It("should allow storage capacity", func() {
+			nodeOverlay.Spec.StorageCapacity = []StorageCapacity{
+				{Driver: "lis.csi.aws.com", Capacity: lo.ToPtr(resource.MustParse("100Gi"))},
+				{Driver: "topolvm.io", Capacity: lo.ToPtr(resource.MustParse("0"))},
+			}
+			Expect(env.Client.Create(ctx, nodeOverlay)).To(Succeed())
+			Expect(nodeOverlay.RuntimeValidate(ctx)).To(Succeed())
+		})
+		It("should not allow an empty driver", func() {
+			nodeOverlay.Spec.StorageCapacity = []StorageCapacity{{Driver: "", Capacity: lo.ToPtr(resource.MustParse("100Gi"))}}
+			Expect(env.Client.Create(ctx, nodeOverlay)).ToNot(Succeed())
+			Expect(nodeOverlay.RuntimeValidate(ctx)).ToNot(Succeed())
+		})
+		It("should not allow a duplicate driver", func() {
+			nodeOverlay.Spec.StorageCapacity = []StorageCapacity{
+				{Driver: "lis.csi.aws.com", Capacity: lo.ToPtr(resource.MustParse("100Gi"))},
+				{Driver: "lis.csi.aws.com", Capacity: lo.ToPtr(resource.MustParse("50Gi"))},
+			}
+			Expect(env.Client.Create(ctx, nodeOverlay)).ToNot(Succeed())
+			Expect(nodeOverlay.RuntimeValidate(ctx)).ToNot(Succeed())
+		})
+		It("should not allow a missing capacity", func() {
+			nodeOverlay.Spec.StorageCapacity = []StorageCapacity{{Driver: "lis.csi.aws.com"}}
+			Expect(env.Client.Create(ctx, nodeOverlay)).ToNot(Succeed())
+			Expect(nodeOverlay.RuntimeValidate(ctx)).ToNot(Succeed())
+		})
+		It("should not allow a negative capacity at runtime", func() {
+			nodeOverlay.Spec.StorageCapacity = []StorageCapacity{{Driver: "lis.csi.aws.com", Capacity: lo.ToPtr(resource.MustParse("-1Gi"))}}
 			Expect(nodeOverlay.RuntimeValidate(ctx)).ToNot(Succeed())
 		})
 	})

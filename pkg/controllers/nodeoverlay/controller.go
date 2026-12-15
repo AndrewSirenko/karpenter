@@ -196,9 +196,10 @@ func (c *Controller) validateInstanceTypesOverride(store *internalInstanceTypeSt
 		conflictingPriceOverlay := c.isPriceUpdatesConflicting(store, nodePool.Name, it.Name, offerings, overlay)
 		conflictingCapacityOverlay := c.isCapacityUpdatesConflicting(store, nodePool.Name, it.Name, overlay)
 		conflictingVolumeAttachmentLimitOverlay := store.isVolumeAttachmentLimitUpdateConflicting(nodePool.Name, it.Name, overlay)
+		conflictingStorageCapacityOverlay := store.isStorageCapacityUpdateConflicting(nodePool.Name, it.Name, overlay)
 		// When we find an instance type that is matches a set offering, we will track that based on the
 		// overlay that is applied
-		if conflictingPriceOverlay || conflictingCapacityOverlay || conflictingVolumeAttachmentLimitOverlay {
+		if conflictingPriceOverlay || conflictingCapacityOverlay || conflictingVolumeAttachmentLimitOverlay || conflictingStorageCapacityOverlay {
 			return false
 		}
 	}
@@ -222,6 +223,7 @@ func (c *Controller) storeUpdatesForInstanceTypeOverride(store *internalInstance
 		store.updateInstanceTypeOffering(nodePool.Name, it.Name, overlay, offerings)
 		store.updateInstanceTypeCapacity(nodePool.Name, it.Name, overlay)
 		store.updateInstanceTypeVolumeAttachmentLimits(nodePool.Name, it.Name, overlay)
+		store.updateInstanceTypeStorageCapacity(nodePool.Name, it.Name, overlay)
 	}
 }
 

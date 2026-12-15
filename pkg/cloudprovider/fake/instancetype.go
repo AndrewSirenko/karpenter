@@ -73,6 +73,7 @@ type InstanceTypeConfig struct {
 	AttributeBindings      []*cloudprovider.AttributeBinding
 	Requirements           []*scheduling.Requirement
 	VolumeAttachmentLimits map[string]int
+	StorageCapacity        map[string]resource.Quantity
 }
 
 func WithResources(resources corev1.ResourceList) InstanceTypeOptions {
@@ -112,6 +113,10 @@ func WithDynamicResources(reqs scheduling.Requirements, templates ...cloudprovid
 
 func WithRequirements(reqs ...*scheduling.Requirement) InstanceTypeOptions {
 	return func(c *InstanceTypeConfig) { c.Requirements = reqs }
+}
+
+func WithStorageCapacity(capacity map[string]resource.Quantity) InstanceTypeOptions {
+	return func(c *InstanceTypeConfig) { c.StorageCapacity = capacity }
 }
 
 func WithVolumeAttachmentLimits(limits map[string]int) InstanceTypeOptions {
@@ -218,6 +223,7 @@ func NewInstanceType(name string, opts ...InstanceTypeOptions) *cloudprovider.In
 		Offerings:              cfg.Offerings,
 		Capacity:               cfg.Resources,
 		VolumeAttachmentLimits: cfg.VolumeAttachmentLimits,
+		StorageCapacity:        cfg.StorageCapacity,
 		DynamicResources:       dynamicResources(cfg),
 		AttributeBindings:      cfg.AttributeBindings,
 		Overhead: &cloudprovider.InstanceTypeOverhead{

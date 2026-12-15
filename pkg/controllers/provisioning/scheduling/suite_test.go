@@ -3358,6 +3358,180 @@ var _ = Context("Scheduling", func() {
 				Expect(node.Labels[corev1.LabelInstanceTypeStable]).To(Equal("full-support"))
 			})
 		})
+		Context("InstanceType StorageCapacity", func() {
+			var storageClass *storagev1.StorageClass
+			var csiDriver *storagev1.CSIDriver
+			claim := func(name, size string) *corev1.PersistentVolumeClaim {
+				return test.PersistentVolumeClaim(test.PersistentVolumeClaimOptions{
+					StorageClassName: new(storageClass.Name),
+					ObjectMeta:       metav1.ObjectMeta{Name: name},
+					Resources:        corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse(size)}},
+				})
+			}
+			podsWithClaims := func(count int, size string) []*corev1.Pod {
+				var pods []*corev1.Pod
+				for i := range count {
+					pvc := claim(fmt.Sprintf("my-claim-%d", i), size)
+					ExpectApplied(ctx, env.Client, pvc)
+					pods = append(pods, test.UnschedulablePod(test.PodOptions{PersistentVolumeClaims: []string{pvc.Name}}))
+				}
+				return pods
+			}
+			BeforeEach(func() {
+				cloudProvider.InstanceTypes = []*cloudprovider.InstanceType{
+					fake.NewInstanceType("local-storage-instance-type",
+						fake.WithResources(map[corev1.ResourceName]resource.Quantity{
+							corev1.ResourceCPU:  resource.MustParse("1024"),
+							corev1.ResourcePods: resource.MustParse("1024"),
+						}),
+						fake.WithStorageCapacity(map[string]resource.Quantity{csiProvider: resource.MustParse("100Gi")}),
+					),
+				}
+				storageClass = test.StorageClass(test.StorageClassOptions{
+					ObjectMeta:        metav1.ObjectMeta{Name: "local-storage-class"},
+					Provisioner:       new(csiProvider),
+					VolumeBindingMode: lo.ToPtr(storagev1.VolumeBindingWaitForFirstConsumer),
+				})
+				csiDriver = &storagev1.CSIDriver{
+					ObjectMeta: metav1.ObjectMeta{Name: csiProvider},
+					Spec:       storagev1.CSIDriverSpec{StorageCapacity: new(true)},
+				}
+			})
+			AfterEach(func() {
+				ExpectDeleted(ctx, env.Client, csiDriver)
+			})
+			It("should launch enough nodes for the total claim size in a single scheduling loop", func() {
+				ExpectApplied(ctx, env.Client, nodePool, storageClass, csiDriver)
+				pods := podsWithClaims(10, "30Gi")
+				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pods...)
+				for _, pod := range pods {
+					ExpectScheduled(ctx, env.Client, pod)
+				}
+				// each node fits three 30Gi claims in 100Gi, so 10 pods require 4 nodes
+				Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(4))
+			})
+			It("should launch a new node when the claims of the pods on an existing node fill its storage", func() {
+				ExpectApplied(ctx, env.Client, nodePool, storageClass, csiDriver)
+				pods := podsWithClaims(3, "30Gi")
+				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pods...)
+				node := ExpectScheduled(ctx, env.Client, pods[0])
+				for _, pod := range pods[1:] {
+					Expect(ExpectScheduled(ctx, env.Client, pod).Name).To(Equal(node.Name))
+				}
+				pvc := claim("my-claim-fourth", "30Gi")
+				ExpectApplied(ctx, env.Client, pvc)
+				pod := test.UnschedulablePod(test.PodOptions{PersistentVolumeClaims: []string{pvc.Name}})
+				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+				Expect(ExpectScheduled(ctx, env.Client, pod).Name).ToNot(Equal(node.Name))
+				Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(2))
+			})
+			It("should count the bound volume size for pods on existing nodes", func() {
+				ExpectApplied(ctx, env.Client, nodePool, storageClass, csiDriver)
+				pods := podsWithClaims(1, "10Gi")
+				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pods...)
+				node := ExpectScheduled(ctx, env.Client, pods[0])
+				pv := test.PersistentVolume(test.PersistentVolumeOptions{
+					ObjectMeta:       metav1.ObjectMeta{Name: "my-volume"},
+					StorageClassName: storageClass.Name,
+					Driver:           csiProvider,
+				})
+				pv.Spec.Capacity = corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("80Gi")}
+				pvc := &corev1.PersistentVolumeClaim{}
+				Expect(env.Client.Get(ctx, client.ObjectKey{Namespace: pods[0].Namespace, Name: "my-claim-0"}, pvc)).To(Succeed())
+				pvc.Spec.VolumeName = pv.Name
+				ExpectApplied(ctx, env.Client, pv, pvc)
+				ExpectReconcileSucceeded(ctx, podStateController, client.ObjectKeyFromObject(pods[0]))
+				more := claim("my-claim-more", "30Gi")
+				ExpectApplied(ctx, env.Client, more)
+				pod := test.UnschedulablePod(test.PodOptions{PersistentVolumeClaims: []string{more.Name}})
+				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
+				// the 80Gi volume leaves 20Gi on the node, which does not fit a 30Gi claim
+				Expect(ExpectScheduled(ctx, env.Client, pod).Name).ToNot(Equal(node.Name))
+			})
+			It("should sum the claims of a pod with multiple volumes", func() {
+				ExpectApplied(ctx, env.Client, nodePool, storageClass, csiDriver)
+				var pods []*corev1.Pod
+				for i := range 4 {
+					pvcA, pvcB := claim(fmt.Sprintf("my-claim-a-%d", i), "30Gi"), claim(fmt.Sprintf("my-claim-b-%d", i), "30Gi")
+					ExpectApplied(ctx, env.Client, pvcA, pvcB)
+					pods = append(pods, test.UnschedulablePod(test.PodOptions{PersistentVolumeClaims: []string{pvcA.Name, pvcB.Name}}))
+				}
+				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pods...)
+				// each pod requests 60Gi, so only one pod fits in 100Gi
+				Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(4))
+			})
+			It("should count each claim once when shared by multiple pods", func() {
+				ExpectApplied(ctx, env.Client, nodePool, storageClass, csiDriver)
+				pvc := claim("my-claim", "60Gi")
+				ExpectApplied(ctx, env.Client, pvc)
+				var pods []*corev1.Pod
+				for range 10 {
+					pods = append(pods, test.UnschedulablePod(test.PodOptions{PersistentVolumeClaims: []string{pvc.Name}}))
+				}
+				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pods...)
+				Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(1))
+			})
+			It("should count generic ephemeral volume templates", func() {
+				ExpectApplied(ctx, env.Client, nodePool, storageClass, csiDriver)
+				var pods []*corev1.Pod
+				for range 4 {
+					pod := test.UnschedulablePod(test.PodOptions{EphemeralVolumeTemplates: []test.EphemeralVolumeTemplateOptions{{StorageClassName: new(storageClass.Name)}}})
+					ExpectApplied(ctx, env.Client, claim(fmt.Sprintf("%s-%s", pod.Name, pod.Spec.Volumes[0].Name), "40Gi"))
+					pods = append(pods, pod)
+				}
+				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pods...)
+				// two 40Gi volumes fit in 100Gi
+				Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(2))
+			})
+			It("should not launch instance types without storage for the driver", func() {
+				cloudProvider.InstanceTypes = append(cloudProvider.InstanceTypes, fake.NewInstanceType("no-local-storage-instance-type",
+					fake.WithResources(map[corev1.ResourceName]resource.Quantity{
+						corev1.ResourceCPU:  resource.MustParse("1"),
+						corev1.ResourcePods: resource.MustParse("1024"),
+					}),
+					fake.WithStorageCapacity(map[string]resource.Quantity{csiProvider: resource.MustParse("0")}),
+				))
+				ExpectApplied(ctx, env.Client, nodePool, storageClass, csiDriver)
+				pods := podsWithClaims(1, "30Gi")
+				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pods...)
+				node := ExpectScheduled(ctx, env.Client, pods[0])
+				Expect(node.Labels[corev1.LabelInstanceTypeStable]).To(Equal("local-storage-instance-type"))
+			})
+			It("should not schedule a pod whose claims exceed the storage of every instance type", func() {
+				ExpectApplied(ctx, env.Client, nodePool, storageClass, csiDriver)
+				pods := podsWithClaims(1, "120Gi")
+				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pods...)
+				ExpectNotScheduled(ctx, env.Client, pods[0])
+			})
+			It("should not limit storage for drivers that do not publish storage capacity", func() {
+				csiDriver.Spec.StorageCapacity = new(false)
+				ExpectApplied(ctx, env.Client, nodePool, storageClass, csiDriver)
+				pods := podsWithClaims(10, "30Gi")
+				ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pods...)
+				Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(1))
+			})
+			It("should use the storage capacity from a NodeOverlay", func() {
+				nodeOverlay := test.NodeOverlay(apisv1alpha1.NodeOverlay{
+					Spec: apisv1alpha1.NodeOverlaySpec{
+						Requirements: []apisv1alpha1.NodeSelectorRequirement{
+							{Key: v1.NodePoolLabelKey, Operator: corev1.NodeSelectorOpIn, Values: []string{nodePool.Name}},
+						},
+						StorageCapacity: []apisv1alpha1.StorageCapacity{{Driver: csiProvider, Capacity: lo.ToPtr(resource.MustParse("200Gi"))}},
+						Weight:          new(int32(10)),
+					},
+				})
+				ExpectApplied(ctx, env.Client, nodePool, storageClass, csiDriver, nodeOverlay)
+				overlayStore := nodeoverlay.NewInstanceTypeStore()
+				ExpectReconciled(ctx, nodeoverlay.NewController(env.Clock, env.Client, cloudProvider, overlayStore, cluster), reconcile.Request{})
+				overlayCtx := options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{NodeOverlay: new(true)}}))
+				overlayCloudProvider := overlay.Decorate(cloudProvider, env.Client, overlayStore)
+				overlayProv := provisioning.NewProvisioner(env.Client, events.NewRecorder(&record.FakeRecorder{}), overlayCloudProvider, cluster, env.Clock, deviceallocation.NewController(env.Client), virtualpods.NewVirtualPodCache(env.Client), predictionStore)
+				pods := podsWithClaims(10, "30Gi")
+				ExpectProvisioned(overlayCtx, env.Client, cluster, overlayCloudProvider, overlayProv, pods...)
+				// the overlay raises the capacity from 100Gi to 200Gi, so six 30Gi claims fit per node
+				Expect(ExpectNodeClaims(ctx, env.Client)).To(HaveLen(2))
+			})
+		})
 		It("should schedule pods using a PV with multiple zones", func() {
 			// Use multiple node selector terms so the PV zones are ORed.
 			nodeSelectorTerms := []corev1.NodeSelectorTerm{

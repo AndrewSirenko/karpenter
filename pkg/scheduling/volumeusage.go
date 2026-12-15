@@ -25,6 +25,7 @@ import (
 	v1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	csitranslation "k8s.io/csi-translation-lib"
@@ -194,6 +195,10 @@ type VolumeUsage struct {
 	podVolumes       map[types.NamespacedName]Volumes
 	limits           map[string]int
 	publishedDrivers sets.Set[string]
+
+	storage         StorageRequests
+	podStorage      map[types.NamespacedName]StorageRequests
+	storageCapacity map[string]resource.Quantity
 }
 
 func NewVolumeUsage() *VolumeUsage {
@@ -202,6 +207,9 @@ func NewVolumeUsage() *VolumeUsage {
 		podVolumes:       map[types.NamespacedName]Volumes{},
 		limits:           map[string]int{},
 		publishedDrivers: sets.New[string](),
+		storage:          StorageRequests{},
+		podStorage:       map[types.NamespacedName]StorageRequests{},
+		storageCapacity:  map[string]resource.Quantity{},
 	}
 }
 
@@ -242,4 +250,38 @@ func (v *VolumeUsage) DeletePod(key types.NamespacedName) {
 	for _, c := range v.podVolumes {
 		v.volumes.Insert(c)
 	}
+	delete(v.podStorage, key)
+	v.storage = StorageRequests{}
+	for _, s := range v.podStorage {
+		v.storage.Insert(s)
+	}
+}
+
+// SetStorageCapacity sets the storage capacity the driver can provision on the node.
+func (v *VolumeUsage) SetStorageCapacity(driver string, capacity resource.Quantity) {
+	v.storageCapacity[driver] = capacity
+}
+
+// AddStorage records the storage requested by the pod's claims on the node.
+func (v *VolumeUsage) AddStorage(pod *v1.Pod, requests StorageRequests) {
+	if len(requests) == 0 {
+		return
+	}
+	v.podStorage[client.ObjectKeyFromObject(pod)] = requests
+	v.storage.Insert(requests)
+}
+
+// ExceedsStorageCapacity returns an error if adding the requests would exceed the storage capacity of the node.
+func (v *VolumeUsage) ExceedsStorageCapacity(requests StorageRequests) error {
+	if len(requests) == 0 {
+		return nil
+	}
+	return ExceedsStorageCapacity(v.storage.Union(requests), v.storageCapacity)
+}
+
+// StorageUsage returns the storage requested from each driver on the node.
+func (v *VolumeUsage) StorageUsage() map[string]resource.Quantity {
+	return lo.MapEntries(v.storage, func(driver string, _ map[string]resource.Quantity) (string, resource.Quantity) {
+		return driver, v.storage.Total(driver)
+	})
 }

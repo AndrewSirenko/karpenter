@@ -19,6 +19,7 @@ package nodeoverlay
 import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
@@ -392,6 +393,66 @@ var _ = Describe("Store Volume Attachment Limits", func() {
 		},
 		Entry("different limit", int32(5), true),
 		Entry("same limit", int32(4), false),
+	)
+})
+
+var _ = Describe("Store Storage Capacity", func() {
+	overlay := func(weight int32, capacities ...v1alpha1.StorageCapacity) v1alpha1.NodeOverlay {
+		return v1alpha1.NodeOverlay{Spec: v1alpha1.NodeOverlaySpec{Weight: new(weight), StorageCapacity: capacities}}
+	}
+	capacity := func(driver, size string) v1alpha1.StorageCapacity {
+		return v1alpha1.StorageCapacity{Driver: driver, Capacity: lo.ToPtr(resource.MustParse(size))}
+	}
+	asStrings := func(m map[string]resource.Quantity) map[string]string {
+		return lo.MapValues(m, func(q resource.Quantity, _ string) string { return q.String() })
+	}
+	It("should override listed drivers and keep the cloud provider capacity for other drivers", func() {
+		instanceType := fake.NewInstanceType("c6id.large", fake.WithStorageCapacity(map[string]resource.Quantity{
+			"lis.csi.aws.com":    resource.MustParse("109Gi"),
+			"other.csi.provider": resource.MustParse("10Gi"),
+		}))
+		store := newInternalInstanceTypeStore()
+		store.evaluatedNodePools.Insert("default")
+		store.updateInstanceTypeStorageCapacity("default", instanceType.Name, overlay(10, capacity("lis.csi.aws.com", "50Gi"), capacity("topolvm.io", "0")))
+
+		result := store.apply("default", instanceType)
+
+		Expect(asStrings(result.StorageCapacity)).To(Equal(map[string]string{"lis.csi.aws.com": "50Gi", "other.csi.provider": "10Gi", "topolvm.io": "0"}))
+		Expect(asStrings(instanceType.StorageCapacity)).To(Equal(map[string]string{"lis.csi.aws.com": "109Gi", "other.csi.provider": "10Gi"}), "original instance type should not be mutated")
+		Expect(result.Offerings[0]).To(BeIdenticalTo(instanceType.Offerings[0]))
+	})
+	It("should add a capacity for an instance type without storage capacity", func() {
+		instanceType := fake.NewInstanceType("m5.large")
+		store := newInternalInstanceTypeStore()
+		store.evaluatedNodePools.Insert("default")
+		store.updateInstanceTypeStorageCapacity("default", instanceType.Name, overlay(10, capacity("lis.csi.aws.com", "100Gi")))
+
+		result := store.apply("default", instanceType)
+
+		Expect(asStrings(result.StorageCapacity)).To(Equal(map[string]string{"lis.csi.aws.com": "100Gi"}))
+		Expect(instanceType.StorageCapacity).To(BeEmpty())
+	})
+	It("should keep the capacity from the higher weight overlay", func() {
+		instanceType := fake.NewInstanceType("c6id.large")
+		store := newInternalInstanceTypeStore()
+		store.evaluatedNodePools.Insert("default")
+		store.updateInstanceTypeStorageCapacity("default", instanceType.Name, overlay(20, capacity("lis.csi.aws.com", "50Gi")))
+		Expect(store.isStorageCapacityUpdateConflicting("default", instanceType.Name, overlay(10, capacity("lis.csi.aws.com", "80Gi")))).To(BeFalse())
+		store.updateInstanceTypeStorageCapacity("default", instanceType.Name, overlay(10, capacity("lis.csi.aws.com", "80Gi"), capacity("topolvm.io", "1Ti")))
+
+		result := store.apply("default", instanceType)
+
+		Expect(asStrings(result.StorageCapacity)).To(Equal(map[string]string{"lis.csi.aws.com": "50Gi", "topolvm.io": "1Ti"}))
+	})
+	DescribeTable("should detect conflicts between overlays of the same weight",
+		func(size string, conflicting bool) {
+			store := newInternalInstanceTypeStore()
+			store.updateInstanceTypeStorageCapacity("default", "c6id.large", overlay(10, capacity("lis.csi.aws.com", "50Gi")))
+			Expect(store.isStorageCapacityUpdateConflicting("default", "c6id.large", overlay(10, capacity("lis.csi.aws.com", size)))).To(Equal(conflicting))
+			Expect(store.isStorageCapacityUpdateConflicting("default", "c6id.large", overlay(10, capacity("topolvm.io", size)))).To(BeFalse())
+		},
+		Entry("different capacity", "60Gi", true),
+		Entry("same capacity in other units", "51200Mi", false),
 	)
 })
 

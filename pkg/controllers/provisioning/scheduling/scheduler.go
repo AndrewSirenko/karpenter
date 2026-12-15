@@ -251,6 +251,8 @@ type PodData struct {
 	StrictRequirements       scheduling.Requirements
 	HasResourceClaimRequests bool
 	VolumeRequirements       []scheduling.Requirements // Volume topology requirement alternatives
+	// StorageRequests is the storage the pod's claims request from CSI drivers that publish storage capacity.
+	StorageRequests scheduling.StorageRequests
 
 	// ResourceClaims are the resolved ResourceClaim objects referenced by the pod, populated for DRA pods when the
 	// allocator is enabled. ResourceClaimErr records a resolution failure (e.g. a claim that hasn't been created yet),
@@ -643,6 +645,11 @@ func (s *Scheduler) add(ctx context.Context, pod *corev1.Pod) error {
 	if err != nil {
 		return err
 	}
+	storageRequests, err := scheduling.GetStorageRequests(ctx, s.kubeClient, pod)
+	if err != nil {
+		return err
+	}
+	s.cachedPodData[pod.UID].StorageRequests = storageRequests
 	// first try to schedule against an in-flight real node
 	if err := s.addToExistingNode(ctx, pod, volumes); err == nil {
 		return nil
