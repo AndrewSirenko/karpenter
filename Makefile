@@ -165,6 +165,9 @@ deflake: ## Run randomized, racing tests until the test fails to catch flakes
 karpenterlint: ## Run linters for recurring regressions (not yet part of verify)
 	go tool -modfile=go.tools.mod golangci-lint-karpenter run -c .golangci.karpenterlint.yaml
 
+testlint: ## Lint Ginkgo specs for duplicates and specs that assert nothing
+	go tool -modfile=go.tools.mod golangci-lint-karpenter run -c .golangci.testlint.yaml
+
 test-karpenterlint: ## Test the karpenterlint analyzers
 	cd hack/tools/karpenterlint && go test ./...
 
@@ -194,6 +197,7 @@ verify: ## Verify code. Includes codegen, docgen, dependencies, linting, formatt
 	go tool -modfile=go.tools.mod nwa config -c add
 	go vet ./...
 	go tool -modfile=go.tools.mod golangci-lint-kube-api-linter run
+	$(MAKE) testlint
 	cd kwok/charts && go tool -modfile=../../go.tools.mod helm-docs
 	@git diff --quiet ||\
 		{ echo "New file modification detected in the Git working tree. Please check in before commit."; git --no-pager diff --name-only | uniq | awk '{print "  - " $$0}'; \
@@ -208,4 +212,4 @@ download: ## Recursively "go mod download" on all directories where go.mod exist
 gen_instance_types:
 	go run kwok/tools/gen_instance_types.go > kwok/cloudprovider/instance_types.json
 
-.PHONY: help presubmit install-kwok uninstall-kwok build apply delete test test-memory test-dra e2etest-dra benchmark deflake karpenterlint test-karpenterlint vulncheck licenses verify download gen_instance_types setup-kind setup-kind-dra delete-kind-dra apply-with-kind-dra
+.PHONY: help presubmit install-kwok uninstall-kwok build apply delete test test-memory test-dra e2etest-dra benchmark deflake karpenterlint testlint test-karpenterlint vulncheck licenses verify download gen_instance_types setup-kind setup-kind-dra delete-kind-dra apply-with-kind-dra

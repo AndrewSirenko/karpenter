@@ -171,12 +171,12 @@ var _ = Describe("Instance Type Selection", func() {
 		Expect(nodePrice(node)).To(Equal(minPrice))
 		ExpectInstancesWithLabel(supportedInstanceTypes(cloudProvider.CreateCalls[0]), corev1.LabelOSStable, string(corev1.Windows))
 	})
-	It("should schedule on one of the cheapest instances (prov os = windows)", func() {
+	It("should schedule on one of the cheapest instances (prov os = linux)", func() {
 		nodePool.Spec.Template.Spec.Requirements = []v1.NodeSelectorRequirementWithMinValues{
 			{
 				Key:      corev1.LabelOSStable,
 				Operator: corev1.NodeSelectorOpIn,
-				Values:   []string{string(corev1.Windows)},
+				Values:   []string{string(corev1.Linux)},
 			},
 		}
 		ExpectApplied(ctx, env.Client, nodePool)
@@ -184,7 +184,7 @@ var _ = Describe("Instance Type Selection", func() {
 		ExpectProvisioned(ctx, env.Client, cluster, cloudProvider, prov, pod)
 		node := ExpectScheduled(ctx, env.Client, pod)
 		Expect(nodePrice(node)).To(Equal(minPrice))
-		ExpectInstancesWithLabel(supportedInstanceTypes(cloudProvider.CreateCalls[0]), corev1.LabelOSStable, string(corev1.Windows))
+		ExpectInstancesWithLabel(supportedInstanceTypes(cloudProvider.CreateCalls[0]), corev1.LabelOSStable, string(corev1.Linux))
 	})
 	It("should schedule on one of the cheapest instances (pod os = linux)", func() {
 		ExpectApplied(ctx, env.Client, nodePool)

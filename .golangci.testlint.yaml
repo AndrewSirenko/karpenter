@@ -1,0 +1,33 @@
+version: "2"
+run:
+  build-tags:
+    - test_performance
+  tests: true
+  timeout: 10m
+linters:
+  default: none
+  enable:
+    - karpenterlint
+  settings:
+    custom:
+      karpenterlint:
+        type: "module"
+        description: Karpenter specific analyzers for recurring regressions. Rule docs live in hack/tools/karpenterlint/internal/analyzers/*/.
+        settings:
+          disable:
+            - ginkgoonly
+  exclusions:
+    generated: lax
+    paths:
+      - tools
+      - website
+      - hack
+      - charts
+      - designs
+      - third_party$
+      - builtin$
+      - examples$
+issues:
+  fix: false
+  max-issues-per-linter: 0
+  max-same-issues: 0

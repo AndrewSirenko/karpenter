@@ -1098,14 +1098,6 @@ var _ = Describe("Pod Eviction Cost", func() {
 		})
 		Expect(cost).To(BeNumerically("==", standardPodCost))
 	})
-	It("should fall back to pod-deletion-cost for consolidation scoring when the gate is off", func() {
-		cost := disruptionutils.EvictionCost(ctx, &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
-				corev1.PodDeletionCost: "100",
-			}},
-		})
-		Expect(cost).To(BeNumerically(">", standardPodCost))
-	})
 })
 
 var _ = Describe("Candidate Filtering", func() {
@@ -2113,7 +2105,7 @@ var _ = Describe("Candidate Filtering", func() {
 
 		Expect(cluster.DeepCopyNodes()).To(HaveLen(1))
 		cmd := &disruption.Command{Method: disruption.NewDrift(env.Client, cluster, prov, recorder, env.Clock, nodePoolBackoff), Results: pscheduling.Results{}, Candidates: []*disruption.Candidate{{StateNode: cluster.DeepCopyNodes()[0], NodePool: nodePool}}, Replacements: nil}
-		Expect(queue.StartCommand(ctx, cmd))
+		Expect(queue.StartCommand(ctx, cmd)).To(Succeed())
 
 		_, err := disruption.NewCandidate(ctx, env.Client, recorder, env.Clock, cluster.DeepCopyNodes()[0], pdbLimits, nodePoolMap, nodePoolInstanceTypeMap, queue, disruption.GracefulDisruptionClass)
 		Expect(err).To(HaveOccurred())

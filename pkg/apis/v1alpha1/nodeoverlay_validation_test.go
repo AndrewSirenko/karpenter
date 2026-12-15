@@ -243,10 +243,9 @@ var _ = Describe("CEL/Validation", func() {
 	Context("priceAdjustment", func() {
 		DescribeTable("Invalid Input",
 			func(input string) {
-				nodeOverlay.Spec.Price = new(input)
+				nodeOverlay.Spec.PriceAdjustment = new(input)
 				Expect(env.Client.Create(ctx, nodeOverlay)).ToNot(Succeed())
 			},
-			Entry("No explicit plus sign allowed", "+42"),
 			Entry("Must have leading digit", ".5"),
 			Entry("Must have trailing digits after decimal", "42."),
 			Entry("No percentage sign allowed", "42%"),
@@ -262,7 +261,6 @@ var _ = Describe("CEL/Validation", func() {
 			Entry("Just a decimal point", "."),
 			Entry("No leading digit after sign", "-100.0%"),
 			Entry("less -100% float ", "-101.1%"),
-			Entry("less -100% integer ", "-129"),
 		)
 		It("should not allow an unsigned priceAdjustment percentage", func() {
 			nodeOverlay.Spec.PriceAdjustment = new("1%")

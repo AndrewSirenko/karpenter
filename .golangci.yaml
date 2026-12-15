@@ -11,6 +11,7 @@ linters:
     - copyloopvar
     - depguard
     - errorlint
+    - ginkgolinter
     - gocyclo
     - goheader
     - gosec
@@ -49,6 +50,14 @@ linters:
           deny:
             - pkg: github.com/avast/retry-go
               desc: use k8s.io/apimachinery/pkg/util/wait
+    ginkgolinter:
+      suppress-len-assertion: true
+      suppress-nil-assertion: true
+      suppress-err-assertion: true
+      suppress-compare-assertion: true
+      suppress-type-compare-assertion: true
+      allow-havelen-zero: true
+      forbid-focus-container: true
     gocyclo:
       min-complexity: 30
     goheader:
@@ -101,6 +110,9 @@ linters:
       - path-except: pkg/apis/
         linters:
           - kubeapilinter
+      - path: (^|/)test/(suites|pkg)/
+        linters:
+          - ginkgolinter
     paths:
       - tools
       - website
