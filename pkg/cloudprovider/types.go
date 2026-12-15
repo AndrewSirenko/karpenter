@@ -34,6 +34,7 @@ import (
 	"github.com/awslabs/operatorpkg/status"
 	"github.com/samber/lo"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/sets"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
@@ -185,6 +186,10 @@ type InstanceType struct {
 	// CSI driver name. Cloud providers that do not know a driver's limit ahead of time may omit it; limits reported
 	// by a node's CSINode take precedence once the node registers.
 	VolumeAttachmentLimits map[string]int
+	// StorageCapacity is the storage that node-local CSI drivers can provision on nodes of this instance type, keyed
+	// by CSI driver name (e.g. local instance store). A driver that is omitted is not constrained. A capacity of zero
+	// means the driver cannot provision any storage on this instance type.
+	StorageCapacity map[string]resource.Quantity
 	// DynamicResources lists the DRA device sets an instance of this type may publish, one driver per set. Each set is
 	// published by the offerings compatible with its requirements. Cloud providers that do not support DRA may leave
 	// this empty.
@@ -249,6 +254,12 @@ func (in *InstanceType) DeepCopyInto(out *InstanceType) {
 		in, out := &in.VolumeAttachmentLimits, &out.VolumeAttachmentLimits
 		*out = make(map[string]int, len(*in))
 		maps.Copy(*out, *in)
+	}
+	if in.StorageCapacity != nil {
+		out.StorageCapacity = make(map[string]resource.Quantity, len(in.StorageCapacity))
+		for driver, q := range in.StorageCapacity {
+			out.StorageCapacity[driver] = q.DeepCopy()
+		}
 	}
 	if in.DynamicResources != nil {
 		out.DynamicResources = make([]*DynamicResources, len(in.DynamicResources))

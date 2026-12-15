@@ -137,6 +137,7 @@ func (s *internalInstanceTypeStore) apply(nodePoolName string, it *cloudprovider
 		Requirements:           it.Requirements, // Shared - never modified
 		Overhead:               it.Overhead,     // Shared - never modified
 		VolumeAttachmentLimits: it.VolumeAttachmentLimits,
+		StorageCapacity:        it.StorageCapacity,
 		DynamicResources:       it.DynamicResources,  // Shared - never modified
 		AttributeBindings:      it.AttributeBindings, // Shared - never modified
 		Capacity:               it.Capacity,

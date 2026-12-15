@@ -582,6 +582,10 @@ func (in *StateNode) updateForPod(ctx context.Context, kubeClient client.Client,
 	if err != nil {
 		return fmt.Errorf("tracking volume usage, %w", err)
 	}
+	storageRequests, err := scheduling.GetStorageRequests(ctx, kubeClient, pod)
+	if err != nil {
+		return fmt.Errorf("tracking storage usage, %w", err)
+	}
 	in.podRequests[podKey] = resources.RequestsForPods(pod)
 	in.podLimits[podKey] = resources.LimitsForPods(pod)
 	// if it's a daemonset, we track what it has requested separately
@@ -603,6 +607,7 @@ func (in *StateNode) updateForPod(ctx context.Context, kubeClient client.Client,
 	}
 	in.hostPortUsage.Add(pod, hostPorts)
 	in.volumeUsage.Add(pod, volumes)
+	in.volumeUsage.AddStorage(pod, storageRequests)
 	return nil
 }
 

@@ -50,6 +50,9 @@ func NewExistingNode(n *state.StateNode, topology *Topology, taints []v1.Taint, 
 		for driver, limit := range instanceType.VolumeAttachmentLimits {
 			n.VolumeUsage().AddFallbackLimit(driver, limit)
 		}
+		for driver, capacity := range instanceType.StorageCapacity {
+			n.VolumeUsage().SetStorageCapacity(driver, capacity)
+		}
 	}
 	// the remaining daemonResources to schedule are the total daemonResources minus what has already scheduled
 	resources.SubtractFrom(daemonResources, n.DaemonSetRequests())
@@ -90,6 +93,9 @@ func (n *ExistingNode) CanAdd(ctx context.Context, pod *v1.Pod, podData *PodData
 	hostPorts := scheduling.GetHostPorts(pod)
 	if err = n.VolumeUsage().ExceedsLimits(volumes); err != nil {
 		return nil, nil, fmt.Errorf("checking volume usage, %w", err)
+	}
+	if err = n.VolumeUsage().ExceedsStorageCapacity(podData.StorageRequests); err != nil {
+		return nil, nil, fmt.Errorf("checking storage capacity, %w", err)
 	}
 	if err = n.HostPortUsage().Conflicts(pod, hostPorts); err != nil {
 		return nil, nil, fmt.Errorf("checking host port usage, %w", err)
@@ -180,6 +186,7 @@ func (n *ExistingNode) Add(ctx context.Context, pod *v1.Pod, podData *PodData, n
 	n.topology.Record(pod, n.cachedTaints, nodeRequirements)
 	n.HostPortUsage().Add(pod, scheduling.GetHostPorts(pod))
 	n.VolumeUsage().Add(pod, volumes)
+	n.VolumeUsage().AddStorage(pod, podData.StorageRequests)
 	// Commit the DRA device allocation now that the placement decision is finalized. The Allocation handle is nil when
 	// there were no new device allocations to commit (e.g. every claim was already allocated in-cluster).
 	if allocationResult != nil && allocationResult.Allocation != nil {

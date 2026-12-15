@@ -45,6 +45,7 @@ type NodeClaim struct {
 
 	Pods                 []*corev1.Pod
 	volumes              scheduling.Volumes
+	storage              scheduling.StorageRequests
 	reservationManager   *ReservationManager
 	topology             *Topology
 	daemonOverheadGroups []DaemonOverheadGroup
@@ -115,6 +116,7 @@ func NewNodeClaim(
 	return &NodeClaim{
 		NodeClaimTemplate:         template,
 		volumes:                   scheduling.Volumes{},
+		storage:                   scheduling.StorageRequests{},
 		topology:                  topology,
 		daemonOverheadGroups:      groupsForNodeClaim,
 		hostname:                  hostname,
@@ -142,6 +144,14 @@ func (n *NodeClaim) CanAdd(ctx context.Context, pod *corev1.Pod, podData *PodDat
 		if len(instanceTypes) == 0 {
 			return nil, nil, nil, nil, NewVolumeConstraintError(volumeAttachmentLimitError(n.InstanceTypeOptions, prospectiveVolumes))
 		}
+	}
+	if len(podData.StorageRequests) != 0 {
+		prospectiveStorage := n.storage.Union(podData.StorageRequests)
+		remaining := filterInstanceTypesByStorageCapacity(instanceTypes, prospectiveStorage)
+		if len(remaining) == 0 {
+			return nil, nil, nil, nil, NewVolumeConstraintError(storageCapacityError(instanceTypes, prospectiveStorage))
+		}
+		instanceTypes = remaining
 	}
 
 	baseRequirements := scheduling.NewRequirements(n.Requirements.Values()...)
@@ -264,6 +274,7 @@ func (n *NodeClaim) Add(ctx context.Context, pod *corev1.Pod, podData *PodData, 
 	n.Pods = append(n.Pods, pod)
 	n.InstanceTypeOptions = instanceTypes
 	n.volumes.Insert(volumes)
+	n.storage.Insert(podData.StorageRequests)
 	// Daemon overhead is excluded here to avoid double-counting
 	n.Spec.Resources.Requests = resources.Merge(n.Spec.Resources.Requests, podData.Requests)
 	n.Requirements = nodeClaimRequirements
@@ -743,4 +754,29 @@ func volumeAttachmentLimitError(instanceTypes []*cloudprovider.InstanceType, vol
 		}
 	}
 	return fmt.Errorf("would exceed volume limit for all instance type options")
+}
+
+// filterInstanceTypesByStorageCapacity returns the instance types whose node-local CSI drivers can provision the
+// requested storage. Instance types without a declared capacity for a driver are not constrained by it.
+func filterInstanceTypesByStorageCapacity(instanceTypes []*cloudprovider.InstanceType, requests scheduling.StorageRequests) []*cloudprovider.InstanceType {
+	return lo.Filter(instanceTypes, func(it *cloudprovider.InstanceType, _ int) bool {
+		return scheduling.ExceedsStorageCapacity(requests, it.StorageCapacity) == nil
+	})
+}
+
+// storageCapacityError returns an error indicating that no instance type option can provision the requested storage,
+// reporting the largest capacity among the options.
+func storageCapacityError(instanceTypes []*cloudprovider.InstanceType, requests scheduling.StorageRequests) error {
+	for driver := range requests {
+		var largest resource.Quantity
+		for _, it := range instanceTypes {
+			if c, ok := it.StorageCapacity[driver]; ok && c.Cmp(largest) > 0 {
+				largest = c
+			}
+		}
+		if total := requests.Total(driver); total.Cmp(largest) > 0 {
+			return scheduling.NewStorageCapacityExceededError(fmt.Errorf("would exceed storage capacity for all instance type options"), driver, total, largest)
+		}
+	}
+	return fmt.Errorf("would exceed storage capacity for all instance type options")
 }
