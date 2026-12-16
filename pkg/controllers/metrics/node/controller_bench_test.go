@@ -52,6 +52,11 @@ func benchNodes(n int) []*state.StateNode {
 		v1.WellKnownLabels.Insert(providerLabels...)
 		initializeMetricsOnce.Do(initializeMetrics)
 	})
+	return footprintNodes(n)
+}
+
+// footprintNodes makes n running nodes that carry every well-known label and seven resources.
+func footprintNodes(n int) []*state.StateNode {
 	rl := corev1.ResourceList{
 		corev1.ResourceCPU:              resource.MustParse("16"),
 		corev1.ResourceMemory:           resource.MustParse("64Gi"),
