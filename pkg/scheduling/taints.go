@@ -94,6 +94,24 @@ func (ts Taints) Tolerates(tolerations []corev1.Toleration) (errs error) {
 	return errs
 }
 
+// ToleratedByPod reports whether the pod tolerates all taints.
+func (ts Taints) ToleratedByPod(pod *corev1.Pod) bool {
+	return ts.ToleratedBy(pod.Spec.Tolerations)
+}
+
+// ToleratedBy reports whether the tolerations tolerate all taints. Unlike Tolerates, it doesn't build an error for each
+// taint that isn't tolerated, so use it when only the answer is needed.
+func (ts Taints) ToleratedBy(tolerations []corev1.Toleration) bool {
+	for i := range ts {
+		if !lo.ContainsBy(tolerations, func(t corev1.Toleration) bool {
+			return t.ToleratesTaint(logging.NopLogger, &ts[i], true)
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
 // Merge merges in taints with the passed in taints.
 func (ts Taints) Merge(with Taints) Taints {
 	res := lo.Map(ts, func(t corev1.Taint, _ int) corev1.Taint {
