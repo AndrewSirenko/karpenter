@@ -22,6 +22,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"time"
 
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/utils/env"
@@ -36,10 +37,12 @@ type optionsKey struct{}
 // Options contains all CLI flags / env vars for the KWOK cloudprovider.
 type Options struct {
 	InstanceTypesFilePath string
+	CreateDelay           time.Duration
 }
 
 func (o *Options) AddFlags(fs *options.FlagSet) {
 	fs.StringVar(&o.InstanceTypesFilePath, "instance-types-file-path", env.WithDefaultString("INSTANCE_TYPES_FILE_PATH", ""), "Path to a custom instance-types file")
+	fs.DurationVar(&o.CreateDelay, "create-delay", env.WithDefaultDuration("KWOK_CREATE_DELAY", 0), "How long every Create waits before returning, like a slow cloud provider launch call. A NodeClaim's karpenter.kwok.sh/create-delay annotation overrides it.")
 }
 
 func (o *Options) Parse(fs *options.FlagSet, args ...string) error {

@@ -41,6 +41,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"sigs.k8s.io/karpenter/kwok/apis/v1alpha1"
+	"sigs.k8s.io/karpenter/kwok/options"
 	kwokutils "sigs.k8s.io/karpenter/kwok/utils"
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
@@ -48,10 +49,15 @@ import (
 )
 
 func NewCloudProvider(ctx context.Context, kubeClient client.Client, instanceTypes []*cloudprovider.InstanceType) *CloudProvider {
+	var createDelay time.Duration
+	if opts := options.FromContext(ctx); opts != nil {
+		createDelay = opts.CreateDelay
+	}
 	return &CloudProvider{
 		kubeClient:    kubeClient,
 		instanceTypes: instanceTypes,
 		launches:      &launches{entries: map[string]*launch{}},
+		createDelay:   createDelay,
 	}
 }
 
@@ -59,6 +65,7 @@ type CloudProvider struct {
 	kubeClient    client.Client
 	instanceTypes []*cloudprovider.InstanceType
 	launches      *launches
+	createDelay   time.Duration
 }
 
 // launches tracks async Node creates so Delete can stop one that hasn't run yet.
@@ -117,6 +124,9 @@ func (c CloudProvider) Create(ctx context.Context, nodeClaim *v1.NodeClaim) (*v1
 	if status := nodeClass.StatusConditions().Get(status.ConditionReady); status.IsFalse() {
 		return nil, cloudprovider.NewNodeClassNotReadyError(stderrors.New(status.Message))
 	}
+	if err := c.waitCreateDelay(ctx, nodeClaim); err != nil {
+		return nil, err
+	}
 	// Kick-off a goroutine to allow us to asynchronously register nodes
 	// We're fine to leak this because failed registration can also happen in real providers
 	ln := c.launches.start(nodeClaim.Name)
@@ -137,6 +147,28 @@ func (c CloudProvider) Create(ctx context.Context, nodeClaim *v1.NodeClaim) (*v1
 	}()
 	// convert the node back into a node claim to get the chosen resolved requirement values.
 	return c.toNodeClaim(node)
+}
+
+func (c CloudProvider) waitCreateDelay(ctx context.Context, nodeClaim *v1.NodeClaim) error {
+	delay := c.createDelay
+	if raw, ok := nodeClaim.Annotations[v1alpha1.CreateDelayAnnotationKey]; ok {
+		d, err := time.ParseDuration(raw)
+		if err != nil {
+			return serrors.Wrap(fmt.Errorf("parsing annotation %s, %w", v1alpha1.CreateDelayAnnotationKey, err), "NodeClaim", klog.KObj(nodeClaim))
+		}
+		delay = d
+	}
+	if delay <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func (c CloudProvider) resolveNodeClassFromNodeClaim(ctx context.Context, nodeClaim *v1.NodeClaim) (*v1alpha1.KWOKNodeClass, error) {

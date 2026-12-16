@@ -34,9 +34,10 @@ func KWOKCI(c env.Clients) *perf.Provider {
 	p.Summary = "Per-PR smoke and periodics on a GitHub Actions kind runner. Stable only for gross regressions."
 	// Replaces kwok's Sizes: unlisted scenarios run at their default size.
 	p.Sizes = map[string]map[perf.Vector]int{
-		"pods":      {perf.VectorPods: 300},
-		"nodepools": {perf.VectorNodePools: 100, perf.VectorPods: 100},
-		"topology":  {perf.VectorPods: 300},
+		"pods":                 {perf.VectorPods: 300},
+		"podsOverlappedCreate": {perf.VectorPods: 300},
+		"nodepools":            {perf.VectorNodePools: 100, perf.VectorPods: 100},
+		"topology":             {perf.VectorPods: 300},
 	}
 	// Bounds start from calibration/kwok-ci.json (kind capped at runner size) and allow for GitHub runners, which ran
 	// pod latency up to 1.4x slower and consolidation up to 1.6x slower than the calibration host. Stable gates sit

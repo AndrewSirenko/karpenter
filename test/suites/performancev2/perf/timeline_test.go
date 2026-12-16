@@ -51,7 +51,7 @@ func node(it, ct, zone string) corev1.Node {
 var _ = Describe("binding timeline", func() {
 	DescribeTable("counts rounds and where pods were bound", func(pods []corev1.Pod, ncs []v1.NodeClaim, want Timeline) {
 		got := timeline(t0, pods, nil, ncs)
-		got.NodeMix = nil
+		got.NodeMix, got.MaxLaunchingNodeClaims, got.MaxUnregisteredNodeClaims = nil, 0, 0
 		Expect(got).To(Equal(want))
 	},
 		Entry("nothing", nil, nil, Timeline{}),
@@ -82,4 +82,26 @@ var _ = Describe("binding timeline", func() {
 		Expect(g).To(HaveLen(2))
 		Expect(g).To(HaveKey(OfferingPrice + "{capacity_type=spot,instance_type=m5.large,zone=a}"))
 	})
+})
+
+var _ = Describe("in-flight NodeClaims", func() {
+	inFlight := func(name string, s, launched, reg int) v1.NodeClaim {
+		c := nc(name, s, reg)
+		if launched > 0 {
+			c.Status.Conditions = append(c.Status.Conditions, status.Condition{Type: v1.ConditionTypeLaunched, Status: metav1.ConditionTrue, LastTransitionTime: at(launched)})
+		}
+		return c
+	}
+	DescribeTable("counts the most NodeClaims at once in Create and before registration", func(ncs []v1.NodeClaim, launching, unregistered int) {
+		got := timeline(t0, nil, nil, ncs)
+		Expect(got.MaxLaunchingNodeClaims).To(Equal(launching), "launching")
+		Expect(got.MaxUnregisteredNodeClaims).To(Equal(unregistered), "unregistered")
+	},
+		Entry("nothing", nil, 0, 0),
+		Entry("launches that return at once are never in Create", []v1.NodeClaim{inFlight("a", 1, 1, 10), inFlight("b", 1, 1, 10)}, 0, 2),
+		Entry("overlapping launches", []v1.NodeClaim{inFlight("a", 0, 30, 40), inFlight("b", 1, 31, 41), inFlight("c", 2, 32, 42)}, 3, 3),
+		Entry("back to back launches don't overlap", []v1.NodeClaim{inFlight("a", 0, 30, 30), inFlight("b", 30, 60, 60)}, 1, 1),
+		Entry("NodeClaims still launching at the end of the phase count", []v1.NodeClaim{inFlight("a", 0, 0, 0), inFlight("b", 5, 0, 0)}, 2, 2),
+		Entry("skips NodeClaims from before the phase", []v1.NodeClaim{inFlight("old", -30, 0, 0), inFlight("b", 5, 35, 40)}, 1, 1),
+	)
 })

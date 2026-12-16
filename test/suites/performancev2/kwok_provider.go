@@ -19,6 +19,7 @@ package performancev2
 import (
 	"embed"
 	"os"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -79,6 +80,12 @@ func KWOK(c env.Clients) *perf.Provider {
 			SizeCeilings: []string{"8", "16", "32"},
 			FamilyKey:    v1alpha1.InstanceFamilyLabelKey,
 			Families:     []string{"c", "m"},
+		},
+		LaunchDelay: func(np *v1.NodePool, _ client.Object, d time.Duration) {
+			if np.Spec.Template.Annotations == nil {
+				np.Spec.Template.Annotations = map[string]string{}
+			}
+			np.Spec.Template.Annotations[v1alpha1.CreateDelayAnnotationKey] = d.String()
 		},
 		Calibration: perf.MustLoadCalibrations(kwokCalibration, "calibration/kwok.json", "calibration/kwok/*.json"),
 		Levels: withMigrated(perf.Levels{

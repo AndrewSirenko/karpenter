@@ -78,7 +78,7 @@ Scenarios are grouped by the customer question they answer (`Scenario.Question`)
 
 | Group | Customer question | Scenarios |
 |---|---|---|
-| pods | How fast do N pending pods become Ready, and how many nodes are left once demand drops? | `pods`, `podsWide` (30 shapes) |
+| pods | How fast do N pending pods become Ready, and how many nodes are left once demand drops? | `pods`, `podsWide` (30 shapes), `podsOverlappedCreate` (every launch held 30s in Create, needs `LaunchDelay`) |
 | nodepools | What does each NodePool I add cost in scheduling latency, controller memory and startup time? | `nodepools` (one usable of N), `nodepoolsDiverse` (all different), `nodepoolsTargeted` (each pool gets a pod) |
 | topology | How fast do pods with hard spread and anti-affinity constraints become Ready? | `topology`, `topologyHostname` (hostname spread, consolidation) |
 | replacement | How long does rolling N nodes take, and how much capacity do I lose meanwhile? | `replacement` (drift every node), `replacementDoNotDisrupt` (protected pods survive consolidation and drift) |
@@ -222,6 +222,7 @@ A KWOK-based provider, such as the AWS provider's `./kwok`, writes a `suite_test
 | `ReproEnv` | the provider's own env vars, such as `CLUSTER_NAME`, to include in repro lines |
 | `Levels`, `Calibration` | gates and the evidence behind them |
 | `Skip` | scenarios the provider doesn't run, each with the reason |
+| `LaunchDelay` | how to hold every launch in Create for a while, for `podsOverlappedCreate`. Providers that leave it nil skip that scenario |
 
 A provider metric reads what `Capture` kept:
 

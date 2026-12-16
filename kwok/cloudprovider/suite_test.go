@@ -160,3 +160,82 @@ var _ = Describe("Delete", func() {
 		Expect(nodes(kubeClient)(Default)).To(BeEmpty())
 	})
 })
+
+var _ = Describe("Create delay", func() {
+	var ctx context.Context
+	var instanceTypes []*cloudprovider.InstanceType
+	var nodeClaim *v1.NodeClaim
+	var kubeClient client.Client
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		var err error
+		instanceTypes, err = kwok.ConstructInstanceTypes(options.ToContext(ctx, &options.Options{}))
+		Expect(err).ToNot(HaveOccurred())
+		nodeClaim = &v1.NodeClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: "default-abcde", Annotations: map[string]string{}},
+			Spec: v1.NodeClaimSpec{
+				NodeClassRef: &v1.NodeClassReference{Group: "karpenter.kwok.sh", Kind: "KWOKNodeClass", Name: "default"},
+				Requirements: []v1.NodeSelectorRequirementWithMinValues{{
+					Key:      corev1.LabelInstanceTypeStable,
+					Operator: corev1.NodeSelectorOpIn,
+					Values:   []string{instanceTypes[0].Name},
+				}},
+				Resources: v1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}},
+			},
+		}
+		kubeClient = fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(&v1alpha1.KWOKNodeClass{ObjectMeta: metav1.ObjectMeta{Name: "default"}}, nodeClaim).Build()
+	})
+
+	newCloudProvider := func(delay time.Duration) *kwok.CloudProvider {
+		return kwok.NewCloudProvider(options.ToContext(ctx, &options.Options{CreateDelay: delay}), kubeClient, instanceTypes)
+	}
+	create := func(ctx context.Context, cp *kwok.CloudProvider) (time.Duration, error) {
+		start := time.Now()
+		_, err := cp.Create(ctx, nodeClaim)
+		return time.Since(start), err
+	}
+
+	It("should wait for the NodeClaim's create-delay annotation before returning", func() {
+		nodeClaim.Annotations[v1alpha1.CreateDelayAnnotationKey] = "300ms"
+		took, err := create(ctx, newCloudProvider(0))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(took).To(BeNumerically(">=", 300*time.Millisecond))
+	})
+	It("should wait for the controller's create delay when the NodeClaim has no annotation", func() {
+		took, err := create(ctx, newCloudProvider(300*time.Millisecond))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(took).To(BeNumerically(">=", 300*time.Millisecond))
+	})
+	It("should prefer the annotation over the controller's create delay", func() {
+		nodeClaim.Annotations[v1alpha1.CreateDelayAnnotationKey] = "0s"
+		bounded, cancelBounded := context.WithTimeout(ctx, 5*time.Second)
+		defer cancelBounded()
+		took, err := create(bounded, newCloudProvider(time.Hour))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(took).To(BeNumerically("<", time.Second))
+	})
+	It("should return without a delay by default", func() {
+		took, err := create(ctx, newCloudProvider(0))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(took).To(BeNumerically("<", 100*time.Millisecond))
+	})
+	It("should stop waiting and create no Node when the context is canceled", func() {
+		nodeClaim.Annotations[v1alpha1.CreateDelayAnnotationKey] = "1h"
+		canceled, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+		defer cancel()
+		took, err := create(canceled, newCloudProvider(0))
+		Expect(err).To(MatchError(context.DeadlineExceeded))
+		Expect(took).To(BeNumerically("<", 5*time.Second))
+		Consistently(func(g Gomega) []corev1.Node {
+			list := &corev1.NodeList{}
+			g.Expect(kubeClient.List(ctx, list)).To(Succeed())
+			return list.Items
+		}).WithTimeout(300 * time.Millisecond).Should(BeEmpty())
+	})
+	It("should fail on an annotation that isn't a duration", func() {
+		nodeClaim.Annotations[v1alpha1.CreateDelayAnnotationKey] = "soon"
+		_, err := create(ctx, newCloudProvider(0))
+		Expect(err).To(MatchError(ContainSubstring(v1alpha1.CreateDelayAnnotationKey)))
+	})
+})
