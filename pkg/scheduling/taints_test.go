@@ -62,3 +62,26 @@ var _ = Describe("IsKnownEphemeralTaint", func() {
 		Expect(IsKnownEphemeralTaint(nil)).To(BeFalse())
 	})
 })
+
+var _ = Describe("ToleratedBy", func() {
+	noSchedule := corev1.Taint{Key: "dedicated", Value: "gpu", Effect: corev1.TaintEffectNoSchedule}
+	noExecute := corev1.Taint{Key: "spot", Effect: corev1.TaintEffectNoExecute}
+	DescribeTable("should agree with Tolerates",
+		func(taints Taints, tolerations []corev1.Toleration, tolerated bool) {
+			Expect(taints.ToleratedBy(tolerations)).To(Equal(tolerated))
+			Expect(taints.Tolerates(tolerations) == nil).To(Equal(tolerated))
+		},
+		Entry("no taints", Taints{}, nil, true),
+		Entry("untolerated taint", Taints{noSchedule}, nil, false),
+		Entry("tolerated by key and value",
+			Taints{noSchedule}, []corev1.Toleration{{Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "gpu"}}, true),
+		Entry("wrong value", Taints{noSchedule}, []corev1.Toleration{{Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "cpu"}}, false),
+		Entry("tolerate everything", Taints{noSchedule, noExecute}, []corev1.Toleration{{Operator: corev1.TolerationOpExists}}, true),
+		Entry("one of two tolerated", Taints{noSchedule, noExecute}, []corev1.Toleration{{Key: "spot", Operator: corev1.TolerationOpExists}}, false),
+		Entry("both tolerated by separate tolerations", Taints{noSchedule, noExecute}, []corev1.Toleration{
+			{Key: "spot", Operator: corev1.TolerationOpExists},
+			{Key: "dedicated", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule},
+		}, true),
+		Entry("wrong effect", Taints{noExecute}, []corev1.Toleration{{Key: "spot", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}}, false),
+	)
+})
