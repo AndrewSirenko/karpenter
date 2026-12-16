@@ -18,6 +18,7 @@ package node
 
 import (
 	"context"
+	"maps"
 	"strconv"
 	"strings"
 	"sync"
@@ -71,11 +72,16 @@ var (
 	ClusterUtilization           opmetrics.GaugeMetric
 	RepairPastDueTimeSeconds     opmetrics.GaugeMetric
 	RepairPastDueDurationSeconds opmetrics.ObservationMetric
+
+	// wellKnownLabels maps each well-known node label to its metric dimension. It's fixed when the metrics are
+	// defined, since a node's metrics can't carry a dimension its gauges don't have.
+	wellKnownLabels map[string]string
 )
 
 // Initialize metrics at runtime to ensure cloud provider's well-known labels are properly
 // injected, preventing race conditions in dependency ordering during label injection for global variable. .
 func initializeMetrics() {
+	wellKnownLabels = getWellKnownLabels()
 	Allocatable = opmetrics.NewPrometheusGauge(
 		crmetrics.Registry,
 		prometheus.GaugeOpts{
@@ -204,7 +210,7 @@ func nodeLabelNames() []opmetrics.Label {
 		// WellKnownLabels includes the nodepool label, so we don't need to add it as its own item here.
 		// If we do, prometheus will panic since there would be duplicate labels.
 		// The well-known labels are self-describing, so they are wrapped without help text.
-		lo.Map(sets.New(lo.Values(getWellKnownLabels())...).UnsortedList(), func(l string, _ int) opmetrics.Label {
+		lo.Map(sets.New(lo.Values(wellKnownLabels)...).UnsortedList(), func(l string, _ int) opmetrics.Label {
 			return opmetrics.Label{Name: l}
 		}),
 		nodeNameLabel,
@@ -311,6 +317,7 @@ func buildClusterUtilizationMetric(nodes state.StateNodes) []*metrics.StoreMetri
 }
 
 func buildMetrics(n *state.StateNode) (res []*metrics.StoreMetric) {
+	nodeLabels := getNodeLabels(n)
 	for gaugeMetric, resourceList := range map[opmetrics.GaugeMetric]corev1.ResourceList{
 		SystemOverhead:      resources.Subtract(n.Node.Status.Capacity, n.Node.Status.Allocatable),
 		TotalPodRequests:    n.PodRequests(),
@@ -323,7 +330,7 @@ func buildMetrics(n *state.StateNode) (res []*metrics.StoreMetric) {
 			res = append(res, &metrics.StoreMetric{
 				GaugeMetric: gaugeMetric,
 				Value:       lo.Ternary(resourceName == corev1.ResourceCPU, float64(quantity.MilliValue())/float64(1000), float64(quantity.Value())),
-				Labels:      getNodeLabelsWithResourceType(n, resourceNameToString(resourceName)),
+				Labels:      withResourceType(nodeLabels, resourceNameToString(resourceName)),
 			})
 		}
 	}
@@ -331,25 +338,26 @@ func buildMetrics(n *state.StateNode) (res []*metrics.StoreMetric) {
 		&metrics.StoreMetric{
 			GaugeMetric: Lifetime,
 			Value:       time.Since(n.Node.GetCreationTimestamp().Time).Seconds(),
-			Labels:      getNodeLabels(n),
+			Labels:      nodeLabels,
 		})
 }
 
-func getNodeLabelsWithResourceType(n *state.StateNode, resourceTypeName string) prometheus.Labels {
-	metricLabels := getNodeLabels(n)
+func withResourceType(nodeLabels prometheus.Labels, resourceTypeName string) prometheus.Labels {
+	metricLabels := make(prometheus.Labels, len(nodeLabels)+1)
+	maps.Copy(metricLabels, nodeLabels)
 	metricLabels[metrics.ResourceTypeLabel] = resourceTypeName
 	return metricLabels
 }
 
 func getNodeLabels(n *state.StateNode) prometheus.Labels {
 	node := n.Node
-	metricLabels := map[string]string{}
+	metricLabels := make(prometheus.Labels, len(wellKnownLabels)+3)
 	metricLabels[nodeName] = node.Name
 	metricLabels[nodePhase] = string(node.Status.Phase)
 	metricLabels[managed] = strconv.FormatBool(n.Managed())
 
 	// Populate well known labels
-	for wellKnownLabel, label := range getWellKnownLabels() {
+	for wellKnownLabel, label := range wellKnownLabels {
 		metricLabels[label] = node.Labels[wellKnownLabel]
 	}
 	return metricLabels

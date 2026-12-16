@@ -17,12 +17,11 @@ limitations under the License.
 package metrics
 
 import (
+	"slices"
 	"sync"
 
 	opmetrics "github.com/awslabs/operatorpkg/metrics"
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/samber/lo"
-	"k8s.io/apimachinery/pkg/api/equality"
 )
 
 // Store is a mapping from a key to a list of Metrics
@@ -32,11 +31,11 @@ import (
 // different labels than the recently fired metrics will be removed from the prometheus client response and the Store
 type Store struct {
 	sync.Mutex
-	store map[string][]*StoreMetric
+	store map[string][]series
 }
 
 func NewStore() *Store {
-	return &Store{store: map[string][]*StoreMetric{}}
+	return &Store{store: map[string][]series{}}
 }
 
 // StoreMetric is a single state metric associated with a metrics.Gauge
@@ -46,22 +45,48 @@ type StoreMetric struct {
 	Labels prometheus.Labels
 }
 
+// series is a metric the Store has set. It keeps the label values in the order of the gauge's labels rather than the
+// labels map, which takes several times the memory.
+type series struct {
+	opmetrics.GaugeMetric
+	values []string
+}
+
+func newSeries(metric *StoreMetric) series {
+	labels := metric.GaugeMetric.Labels()
+	values := make([]string, len(labels))
+	for i, label := range labels {
+		values[i] = metric.Labels[label.Name]
+	}
+	return series{GaugeMetric: metric.GaugeMetric, values: values}
+}
+
+func (s series) equal(other series) bool {
+	return s.GaugeMetric == other.GaugeMetric && slices.Equal(s.values, other.values)
+}
+
+func (s series) labels() prometheus.Labels {
+	labels := make(prometheus.Labels, len(s.values))
+	for i, label := range s.Labels() {
+		labels[label.Name] = s.values[i]
+	}
+	return labels
+}
+
 // update is an internal non-thread-safe method for updating metrics given a key in the Store
 func (s *Store) update(key string, metrics []*StoreMetric) {
-	for _, metric := range metrics {
+	current := make([]series, len(metrics))
+	for i, metric := range metrics {
 		metric.Set(metric.Value, metric.Labels)
+		current[i] = newSeries(metric)
 	}
 	// Cleanup old metrics if the old metric family has metrics that weren't updated by this round of metrics
-	if oldMetrics, ok := s.store[key]; ok {
-		for _, oldMetric := range oldMetrics {
-			if _, ok = lo.Find(metrics, func(m *StoreMetric) bool {
-				return oldMetric.GaugeMetric == m.GaugeMetric && equality.Semantic.DeepEqual(oldMetric.Labels, m.Labels)
-			}); !ok {
-				oldMetric.Delete(oldMetric.Labels)
-			}
+	for _, old := range s.store[key] {
+		if !slices.ContainsFunc(current, old.equal) {
+			old.Delete(old.labels())
 		}
 	}
-	s.store[key] = metrics
+	s.store[key] = current
 }
 
 // Update calls the update() method internally
@@ -93,7 +118,7 @@ func (s *Store) ReplaceAll(newStore map[string][]*StoreMetric) {
 func (s *Store) delete(key string) {
 	if metrics, ok := s.store[key]; ok {
 		for _, metric := range metrics {
-			metric.Delete(metric.Labels)
+			metric.Delete(metric.labels())
 		}
 		delete(s.store, key)
 	}
