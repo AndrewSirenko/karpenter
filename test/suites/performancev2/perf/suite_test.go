@@ -24,14 +24,20 @@ import (
 	"path/filepath"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
 	"sigs.k8s.io/karpenter/kwok/apis"
 	"sigs.k8s.io/karpenter/kwok/apis/v1alpha1"
+	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	"sigs.k8s.io/karpenter/test/suites/performancev2"
 	"sigs.k8s.io/karpenter/test/suites/performancev2/env"
 	"sigs.k8s.io/karpenter/test/suites/performancev2/perf"
+	"sigs.k8s.io/karpenter/test/suites/performancev2/perf/scenarios"
 )
 
 func TestPerf(t *testing.T) {
@@ -146,6 +152,19 @@ var _ = Describe("Inventory", func() {
 		Expect(perf.EnabledScenarios(p, all)).To(Equal([]string{"pods"}))
 		p.Catalog.Families = []string{"c", "m"}
 		Expect(perf.EnabledScenarios(p, all)).To(Equal([]string{"pods", "needs"}))
+	})
+	It("skips podsOverlappedCreate for a provider without LaunchDelay", func() {
+		all := []perf.Scenario{scenarios.PodsOverlappedCreate}
+		p := provider(perf.Levels{}, nil)
+		Expect(perf.EnabledScenarios(p, all)).To(BeEmpty())
+		p.LaunchDelay = func(*v1.NodePool, client.Object, time.Duration) {}
+		Expect(perf.EnabledScenarios(p, all)).To(Equal([]string{"podsOverlappedCreate"}))
+	})
+	It("slows core KWOK launches through the NodePool template's create-delay annotation", func() {
+		p := performancev2.KWOK(env.Clients{})
+		np := p.NodePool(&scenarios.PodsOverlappedCreate, p.NodeClass(&scenarios.PodsOverlappedCreate))
+		p.LaunchDelay(np, nil, 30*time.Second)
+		Expect(np.Spec.Template.Annotations).To(HaveKeyWithValue(v1alpha1.CreateDelayAnnotationKey, "30s"))
 	})
 	It("lets a provider opt out of a scenario with a reason", func() {
 		p := provider(perf.Levels{}, ev)

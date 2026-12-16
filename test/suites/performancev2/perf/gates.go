@@ -126,6 +126,17 @@ var (
 		OnBreach: "A second wave launched for pods still pending: see late_pods.",
 		Value:    func(r *Result) float64 { return float64(r.Timeline.PostRegNodeClaims) }}
 
+	MaxLaunchingNodeClaims = Metric{Name: "max_launching_nodeclaims", Kind: KindOutcome, Unit: "nodeclaims", Upper: true,
+		Measures:         "Most NodeClaims created during the phase that were at once between creation and Launched, that is inside the cloud provider's Create. Whole-second API server timestamps, so instant launches count as 0.",
+		OnBreach:         "More launches waited in Create at once: slower launch calls, or more NodeClaims per provisioning round. Each holds what its Create allocated until it returns, so check heap_mb.",
+		Value:            func(r *Result) float64 { return float64(r.Timeline.MaxLaunchingNodeClaims) },
+		ExperimentalOnly: true}
+	MaxUnregisteredNodeClaims = Metric{Name: "max_unregistered_nodeclaims", Kind: KindOutcome, Unit: "nodeclaims", Upper: true,
+		Measures:         "Most NodeClaims created during the phase that were at once between creation and Registered.",
+		OnBreach:         "More NodeClaims were in flight at once: slower launches or registration, or more NodeClaims per round.",
+		Value:            func(r *Result) float64 { return float64(r.Timeline.MaxUnregisteredNodeClaims) },
+		ExperimentalOnly: true}
+
 	UnavailablePodSeconds = Metric{Name: "unavailable_pod_seconds", Kind: KindOutcome, Unit: "pod-s", Upper: true,
 		Measures: "Replacement phases: the scenario's missing healthy pods (wanted minus healthy) integrated between watch events over the phase, the capacity customers lose while nodes are replaced.",
 		OnBreach: "Pods are down longer while their nodes are replaced: replacements launched later relative to the drain, evictions running ahead of replacement capacity, or pods rescheduled onto nodes that weren't ready.",
@@ -147,6 +158,7 @@ var (
 	// repeated runs or base-vs-head on the same cluster before it can gate.
 	Metrics = []Metric{TotalTimeSeconds, PodReady.P50, PodReady.P95, PodReady.P99, PodReady.Max, StartupSeconds, CPUUtil, MemoryUtil, Nodes, PodsDisrupted, HeapMB, CPUCores,
 		NodeClaimsProvisioned, SingleNodeReplaces, ConsolidationTimedOut, NodeClaimRounds, LatePods, OffRound1Pods, PreRegDupNodeClaims, PostRegNodeClaims,
+		MaxLaunchingNodeClaims, MaxUnregisteredNodeClaims,
 		Replacement.P50, Replacement.P95, Replacement.Max, UnavailablePodSeconds, PeakUnavailablePods}
 )
 

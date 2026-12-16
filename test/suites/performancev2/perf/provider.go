@@ -23,6 +23,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/samber/lo"
 	"k8s.io/apimachinery/pkg/labels"
@@ -61,6 +62,10 @@ type Provider struct {
 	ReproEnv []string
 	// Catalog lets scenarios vary NodePools by the provider's instance type dimensions.
 	Catalog Catalog
+	// LaunchDelay makes every launch from the NodePool and NodeClass take d inside the cloud provider's Create, as
+	// a slow launch call does, so many NodeClaims are in flight at once. Scenarios that need it skip providers
+	// that leave it nil.
+	LaunchDelay func(np *v1.NodePool, nodeClass client.Object, d time.Duration)
 	// Skip opts the provider out of scenarios, by name, with the reason. Every other scenario runs, measured only
 	// where Levels sets nothing.
 	Skip        map[string]string

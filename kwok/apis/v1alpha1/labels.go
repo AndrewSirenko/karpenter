@@ -36,6 +36,9 @@ const (
 
 	// LaunchPriceAnnotationKey records the hourly price an on-demand-alt NodeClaim launched at.
 	LaunchPriceAnnotationKey = apis.Group + "/launch-price"
+	// CreateDelayAnnotationKey is a Go duration that Create waits before returning, like a slow cloud provider
+	// launch call. Set it through the NodePool template's annotations.
+	CreateDelayAnnotationKey = apis.Group + "/create-delay"
 )
 
 func init() {

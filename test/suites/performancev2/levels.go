@@ -24,6 +24,7 @@ type scenarioLevels struct{ KWOK, KWOKCI perf.Levels }
 var migrated = []scenarioLevels{
 	replacementLevels,
 	podsWideLevels,
+	podsOverlappedCreateLevels,
 	nodepoolsDiverseLevels,
 	nodepoolsTargetedLevels,
 	topologyHostnameLevels,

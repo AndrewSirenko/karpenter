@@ -42,6 +42,12 @@ type Timeline struct {
 	PreRegDupNodeClaims int         `json:"prereg_dup_nodeclaims"`
 	PostRegNodeClaims   int         `json:"postreg_nodeclaims"`
 	NodeMix             []NodeCount `json:"node_mix,omitempty"`
+
+	// MaxLaunchingNodeClaims is the most NodeClaims at once between creation and Launched, inside the cloud
+	// provider's Create; MaxUnregisteredNodeClaims is the most between creation and Registered. Both use the
+	// API server's whole-second timestamps.
+	MaxLaunchingNodeClaims    int `json:"max_launching_nodeclaims"`
+	MaxUnregisteredNodeClaims int `json:"max_unregistered_nodeclaims"`
 }
 
 type NodeCount struct {
@@ -68,6 +74,8 @@ func timeline(since time.Time, pods []corev1.Pod, nodes []corev1.Node, nodeClaim
 		late  bool
 	}
 	t, onNode := Timeline{NodeMix: nodeMix(nodes)}, map[string]placement{}
+	t.MaxLaunchingNodeClaims = maxOpen(ncs, v1.ConditionTypeLaunched)
+	t.MaxUnregisteredNodeClaims = maxOpen(ncs, v1.ConditionTypeRegistered)
 	for i, nc := range ncs {
 		if i == 0 || nc.CreationTimestamp.Sub(ncs[i-1].CreationTimestamp.Time) > roundGap {
 			t.NodeClaimRounds++
@@ -92,6 +100,32 @@ func timeline(since time.Time, pods []corev1.Pod, nodes []corev1.Node, nodeClaim
 		t.LatePods += lo.Ternary(at.late, 1, 0)
 	}
 	return t
+}
+
+func maxOpen(ncs []v1.NodeClaim, condition string) int {
+	type event struct {
+		at    time.Time
+		delta int
+	}
+	var events []event
+	for _, nc := range ncs {
+		start := nc.CreationTimestamp.Time
+		c := nc.StatusConditions().Get(condition)
+		if c.IsTrue() && !c.LastTransitionTime.After(start) {
+			continue
+		}
+		events = append(events, event{at: start, delta: 1})
+		if c.IsTrue() {
+			events = append(events, event{at: c.LastTransitionTime.Time, delta: -1})
+		}
+	}
+	slices.SortFunc(events, func(a, b event) int { return cmp.Or(a.at.Compare(b.at), cmp.Compare(a.delta, b.delta)) })
+	open, most := 0, 0
+	for _, e := range events {
+		open += e.delta
+		most = max(most, open)
+	}
+	return most
 }
 
 func nodeMix(nodes []corev1.Node) []NodeCount {
