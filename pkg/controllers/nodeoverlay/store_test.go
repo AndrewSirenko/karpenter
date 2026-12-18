@@ -267,6 +267,52 @@ var _ = Describe("Store Apply Correctness", func() {
 			Expect(result.Offerings[1].Available).To(BeFalse())
 			Expect(result.Offerings[1].Compatible).To(BeTrue())
 		})
+
+		It("should carry CapacityOverride and OverheadOverride onto price-overlaid offerings", func() {
+			base := cloudprovider.Offering{
+				Requirements: scheduling.NewRequirements(
+					scheduling.NewRequirement(corev1.LabelTopologyZone, corev1.NodeSelectorOpIn, "us-west-2a"),
+					scheduling.NewRequirement(v1.CapacityTypeLabelKey, corev1.NodeSelectorOpIn, "on-demand"),
+				),
+				Price:      0.096,
+				Available:  true,
+				Compatible: true,
+			}
+			overridden := cloudprovider.Offering{
+				Requirements: scheduling.NewRequirements(
+					scheduling.NewRequirement(corev1.LabelTopologyZone, corev1.NodeSelectorOpIn, "us-west-2b"),
+					scheduling.NewRequirement(v1.CapacityTypeLabelKey, corev1.NodeSelectorOpIn, "on-demand"),
+				),
+				Price:            0.096,
+				Available:        true,
+				Compatible:       true,
+				CapacityOverride: corev1.ResourceList{"example.com/slot": resource.MustParse("4")},
+				OverheadOverride: &cloudprovider.InstanceTypeOverhead{
+					SystemReserved: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
+				},
+			}
+			instanceType := fake.NewInstanceType("m5.large", fake.WithOfferings(base, overridden))
+
+			store := newInternalInstanceTypeStore()
+			store.evaluatedNodePools.Insert("default")
+			store.updates = map[string]map[string]*instanceTypeUpdate{
+				"default": {
+					instanceType.Name: &instanceTypeUpdate{
+						Price: map[string]*priceUpdate{
+							instanceType.Offerings[1].Requirements.String(): {OverlayUpdate: new("+0.01"), lowestWeight: new(int32(10))},
+						},
+						Capacity: &capacityUpdate{OverlayUpdate: corev1.ResourceList{}},
+					},
+				},
+			}
+
+			result := store.apply("default", instanceType)
+
+			Expect(result.Offerings[1].IsPriceOverlaid()).To(BeTrue())
+			Expect(result.Offerings[1].CapacityOverride).To(Equal(overridden.CapacityOverride))
+			Expect(result.Offerings[1].OverheadOverride).To(Equal(overridden.OverheadOverride))
+			Expect(result.AllocatableOfferingsList()).To(HaveLen(len(instanceType.AllocatableOfferingsList())))
+		})
 	})
 
 	Context("with DRA templates", func() {
