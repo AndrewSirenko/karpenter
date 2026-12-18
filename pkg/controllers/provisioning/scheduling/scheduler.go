@@ -101,7 +101,8 @@ type options struct {
 	// creditReservationCapacity adds slots back to specific reservation ids before scheduling, modeling capacity that a
 	// disruption candidate will free when it is terminated. Used by the terminate-first "would the pods fit once the
 	// slot is freed?" pass.
-	creditReservationCapacity map[string]int
+	creditReservationCapacity  map[string]int
+	reportUnavailableOfferings bool
 }
 
 type Options = option.Function[options]
@@ -119,6 +120,12 @@ var CreditReservationCapacity = func(reservationID string, count int) Options {
 		}
 		opts.creditReservationCapacity[reservationID] += count
 	}
+}
+
+// ReportUnavailableOfferings finds, for each pod that fails to schedule, the NodePools where every offering compatible
+// with the pod is unavailable, and returns them in Results.UnavailableOfferings.
+var ReportUnavailableOfferings = func(opts *options) {
+	opts.reportUnavailableOfferings = true
 }
 
 var IgnorePreferences = func(opts *options) {
@@ -224,6 +231,8 @@ func NewScheduler(
 		cachedOwnerResolutions:       prediction.OwnerResolutions{},
 		deletingPodUIDs:              deletingPodUIDs,
 		predictionStore:              predictionStore,
+		nodePools:                    nodePools,
+		reportUnavailableOfferings:   resolved.reportUnavailableOfferings,
 	}
 
 	npByName := lo.SliceToMap(nodePools, func(np *v1.NodePool) (string, *v1.NodePool) {
@@ -298,6 +307,8 @@ type Scheduler struct {
 	cachedOwnerResolutions       prediction.OwnerResolutions
 	deletingPodUIDs              sets.Set[types.UID] // pods being rescheduled off their nodes, the only ones predictions apply to
 	predictionStore              *prediction.Store
+	nodePools                    []*v1.NodePool
+	reportUnavailableOfferings   bool
 }
 
 // DRAError indicates a pod will not be attempted to be scheduled because it has Dynamic Resource Allocation requirements
@@ -325,6 +336,9 @@ type Results struct {
 	ExistingNodes              []*ExistingNode
 	PodErrors                  map[*corev1.Pod]error
 	DRAClaimAllocationMetadata map[types.NamespacedName]*dynamicresources.ResourceClaimAllocationMetadata
+	// UnavailableOfferings holds, for pods that failed to schedule, the NodePools whose offerings compatible with the
+	// pod are all unavailable. Only set with the ReportUnavailableOfferings option.
+	UnavailableOfferings map[*corev1.Pod][]NodePoolUnavailableOfferings
 }
 
 // Record sends eventing and log messages back for the results that were produced from a scheduling run
@@ -344,6 +358,7 @@ func (r Results) Record(ctx context.Context, recorder events.Recorder, cluster *
 		log.FromContext(ctx).WithValues("Pod", klog.KObj(p)).Error(err, "could not schedule pod")
 		recorder.Publish(PodFailedToScheduleEvent(p, err))
 	}
+	r.recordUnavailableOfferings(ctx, recorder)
 	// Nominate nodes only for real pods. Virtual buffer pods (injected by
 	// GetPendingPods for CapacityBuffer) must NOT trigger nomination because:
 	//   1. Nomination blocks ALL disruption (drift, expiry) — we only want to
@@ -549,6 +564,9 @@ func (s *Scheduler) Solve(ctx context.Context, pods []*corev1.Pod) (Results, err
 		NewNodeClaims: s.newNodeClaims,
 		ExistingNodes: s.existingNodes,
 		PodErrors:     podErrors,
+	}
+	if s.reportUnavailableOfferings {
+		results.UnavailableOfferings = s.unavailableOfferings(podErrors)
 	}
 	if s.allocator != nil {
 		results.DRAClaimAllocationMetadata = lo.MapKeys(

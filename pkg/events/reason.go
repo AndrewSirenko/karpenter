@@ -33,6 +33,7 @@ const (
 	FailedScheduling          = "FailedScheduling"
 	NoCompatibleInstanceTypes = "NoCompatibleInstanceTypes"
 	Nominated                 = "Nominated"
+	UnavailableOfferings      = "UnavailableOfferings"
 
 	// node repair
 	NodeRepairBlocked = "NodeRepairBlocked"

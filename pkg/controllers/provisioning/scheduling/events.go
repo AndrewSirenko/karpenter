@@ -32,6 +32,15 @@ import (
 // PodNominationRateLimiter is a pointer so it rate-limits across events
 var PodNominationRateLimiter = flowcontrol.NewTokenBucketRateLimiter(5, 10)
 
+// PodUnavailableOfferingsRateLimiter is a pointer so it rate-limits across events
+var PodUnavailableOfferingsRateLimiter = flowcontrol.NewTokenBucketRateLimiter(5, 10)
+
+const (
+	maxListedOfferings = 3
+	maxListedNodePools = 3
+	widenAdvice        = "allow more instance types, zones or capacity types"
+)
+
 func NominatePodEvent(pod *corev1.Pod, node *corev1.Node, nodeClaim *v1.NodeClaim) events.Event {
 	var info []string
 	if nodeClaim != nil {
@@ -70,4 +79,43 @@ func PodFailedToScheduleEvent(pod *corev1.Pod, err error) events.Event {
 		DedupeValues:   []string{string(pod.UID)},
 		DedupeTimeout:  5 * time.Minute,
 	}
+}
+
+func PodUnavailableOfferingsEvent(pod *corev1.Pod, nodePools []NodePoolUnavailableOfferings) events.Event {
+	parts := lo.Map(lo.Slice(nodePools, 0, maxListedNodePools), func(u NodePoolUnavailableOfferings, _ int) string {
+		return fmt.Sprintf("NodePool %s has %d (%s)", u.NodePool.Name, len(u.Offerings), listOfferings(u.Offerings))
+	})
+	if len(nodePools) > maxListedNodePools {
+		parts = append(parts, fmt.Sprintf("and %d more NodePools", len(nodePools)-maxListedNodePools))
+	}
+	return events.Event{
+		InvolvedObject: pod,
+		Type:           corev1.EventTypeWarning,
+		Reason:         events.UnavailableOfferings,
+		Message: fmt.Sprintf("Pod only matches offerings that are unavailable, likely due to insufficient capacity: %s. To schedule now, %s in the NodePool or the pod's scheduling requirements",
+			strings.Join(parts, ", "), widenAdvice),
+		DedupeValues:  []string{string(pod.UID)},
+		DedupeTimeout: 5 * time.Minute,
+		RateLimiter:   PodUnavailableOfferingsRateLimiter,
+	}
+}
+
+func NodePoolUnavailableOfferingsEvent(np *v1.NodePool, pods int, offerings []string) events.Event {
+	return events.Event{
+		InvolvedObject: np,
+		Type:           corev1.EventTypeWarning,
+		Reason:         events.UnavailableOfferings,
+		Message: fmt.Sprintf("%d pending pod(s) only match offerings in this NodePool that are unavailable, likely due to insufficient capacity: %d (%s). To schedule them, %s",
+			pods, len(offerings), listOfferings(offerings), widenAdvice),
+		DedupeValues:  []string{string(np.UID)},
+		DedupeTimeout: 1 * time.Minute,
+	}
+}
+
+func listOfferings(offerings []string) string {
+	listed := strings.Join(lo.Slice(offerings, 0, maxListedOfferings), ", ")
+	if len(offerings) > maxListedOfferings {
+		listed += fmt.Sprintf(" and %d more", len(offerings)-maxListedOfferings)
+	}
+	return listed
 }
