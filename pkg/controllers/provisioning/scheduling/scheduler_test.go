@@ -127,16 +127,16 @@ var _ = Describe("Scheduling error priorities", func() {
 			{InstanceTypes: cloudprovider.InstanceTypes{free}, HostPortUsage: scheduling.NewHostPortUsage()},
 		}
 
-		_, _, err := filterInstanceTypesByRequirements(cloudprovider.InstanceTypes{busy}, scheduling.NewRequirements(), pod, nil, groups, nil, false)
+		_, _, err := filterInstanceTypesByRequirements(cloudprovider.InstanceTypes{busy}, scheduling.NewRequirements(), pod, nil, groups, nil, false, nil)
 		Expect(err).To(MatchError(ContainSubstring("pod-hostport-port=8080")))
 		Expect(schedulingErrorRank(err)).To(Equal(30))
 
-		instances, _, err := filterInstanceTypesByRequirements(cloudprovider.InstanceTypes{busy, free}, scheduling.NewRequirements(), pod, nil, groups, nil, false)
+		instances, _, err := filterInstanceTypesByRequirements(cloudprovider.InstanceTypes{busy, free}, scheduling.NewRequirements(), pod, nil, groups, nil, false, nil)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(instances).To(ConsistOf(free))
 
 		requests := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1000")}
-		_, _, err = filterInstanceTypesByRequirements(cloudprovider.InstanceTypes{busy, free}, scheduling.NewRequirements(), pod, requests, groups, requests, false)
+		_, _, err = filterInstanceTypesByRequirements(cloudprovider.InstanceTypes{busy, free}, scheduling.NewRequirements(), pod, requests, groups, requests, false, nil)
 		Expect(err).To(MatchError(ContainSubstring("enough resources")))
 		Expect(schedulingErrorRank(err)).To(Equal(0))
 	})
@@ -146,13 +146,13 @@ var _ = Describe("Scheduling error priorities", func() {
 		for _, offering := range instanceType.Offerings {
 			offering.Available = false
 		}
-		_, hasOffering, resourceFits := fits(instanceType, nil, scheduling.NewRequirements())
+		_, hasOffering, resourceFits, _ := fits(instanceType, nil, scheduling.NewRequirements(), nil)
 		err := InstanceTypeFilterError{fits: resourceFits, hasOffering: hasOffering, requirementsMet: true}
 		Expect(schedulingErrorRank(err)).To(Equal(20))
 	})
 
 	It("should prioritize resource shortages when offerings are available", func() {
-		_, hasOffering, resourceFits := fits(fake.NewInstanceType("test"), corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1000")}, scheduling.NewRequirements())
+		_, hasOffering, resourceFits, _ := fits(fake.NewInstanceType("test"), corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1000")}, scheduling.NewRequirements(), nil)
 		err := InstanceTypeFilterError{fits: resourceFits, hasOffering: hasOffering, requirementsMet: true}
 		Expect(schedulingErrorRank(err)).To(Equal(0))
 	})
