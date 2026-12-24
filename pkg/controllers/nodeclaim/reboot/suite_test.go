@@ -234,7 +234,10 @@ var _ = Describe("Reboot Lifecycle", func() {
 			Expect(env.Client.Patch(ctx, node, client.MergeFromWithOptions(stored, client.MergeFromWithOptimisticLock{}))).To(Succeed())
 
 			staleController := reboot.NewController(env.Clock, &staleNodeClient{Client: env.Client, node: stale}, cloudProvider, terminator.NewTerminator(env.Clock, env.Client, queue, recorder), recorder)
-			_, _ = staleController.Reconcile(ctx, ExpectExists(ctx, env.Client, nodeClaim))
+			result, err := staleController.Reconcile(ctx, ExpectExists(ctx, env.Client, nodeClaim))
+			Expect(err).ToNot(HaveOccurred())
+			//nolint:staticcheck
+			Expect(result.Requeue).To(BeTrue())
 			Expect(ExpectExists(ctx, env.Client, node).Spec.Taints).To(ContainElement(otherTaint))
 
 			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
@@ -944,8 +947,10 @@ var _ = Describe("Reboot Lifecycle", func() {
 			stale := ExpectExists(ctx, env.Client, nodeClaim).DeepCopy()
 			ExpectObjectReconciled(ctx, env.Client, rebootController, nodeClaim)
 
-			_, err := rebootController.Reconcile(ctx, stale)
-			Expect(err).To(HaveOccurred())
+			result, err := rebootController.Reconcile(ctx, stale)
+			Expect(err).ToNot(HaveOccurred())
+			//nolint:staticcheck
+			Expect(result.Requeue).To(BeTrue())
 			ExpectMetricCounterValue(reboot.RebootsTotal, 1, map[string]string{"result": "succeeded"})
 			ExpectMetricHistogramSampleCountValue("karpenter_nodes_reboot_recovery_duration_seconds", 1, map[string]string{})
 		})
