@@ -45,12 +45,20 @@ type lockedCloudProvider struct {
 	*fake.CloudProvider
 	mu            sync.RWMutex
 	instanceTypes []*cloudprovider.InstanceType
+	calls         int
 }
 
 func (l *lockedCloudProvider) GetInstanceTypes(_ context.Context, _ *v1.NodePool) ([]*cloudprovider.InstanceType, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.calls++
+	return l.instanceTypes, nil
+}
+
+func (l *lockedCloudProvider) callCount() int {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	return l.instanceTypes, nil
+	return l.calls
 }
 
 func (l *lockedCloudProvider) set(its []*cloudprovider.InstanceType) {
@@ -94,13 +102,13 @@ var _ = Describe("Reserved Offerings", func() {
 		return []*v1alpha1.NodeOverlay{
 			test.NodeOverlay(v1alpha1.NodeOverlay{Spec: v1alpha1.NodeOverlaySpec{
 				Requirements:    []v1alpha1.NodeSelectorRequirement{{Key: corev1.LabelInstanceTypeStable, Operator: corev1.NodeSelectorOpIn, Values: []string{"m6g.medium"}}},
-				PriceAdjustment: lo.ToPtr("+20%"),
-				Weight:          lo.ToPtr(int32(10)),
+				PriceAdjustment: new("+20%"),
+				Weight:          new(int32(10)),
 			}}),
 			test.NodeOverlay(v1alpha1.NodeOverlay{Spec: v1alpha1.NodeOverlaySpec{
 				Requirements:    []v1alpha1.NodeSelectorRequirement{{Key: corev1.LabelInstanceTypeStable, Operator: corev1.NodeSelectorOpIn, Values: []string{"m8g.medium"}}},
-				PriceAdjustment: lo.ToPtr("+50%"),
-				Weight:          lo.ToPtr(int32(10)),
+				PriceAdjustment: new("+50%"),
+				Weight:          new(int32(10)),
 			}}),
 		}
 	}
@@ -116,18 +124,19 @@ var _ = Describe("Reserved Offerings", func() {
 		cloudProvider.InstanceTypes = instanceTypes(true)
 		its, err := cloudProvider.GetInstanceTypes(ctx, nodePool)
 		Expect(err).ToNot(HaveOccurred())
-		its, err = store.ApplyAll(nodePool.Name, its)
+		its, err = nodeOverlayController.instanceTypeStore.ApplyAll(nodePool.Name, its)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(cheapestReserved(its)).To(Equal("m6g.medium"))
 
 		ExpectReconciled(ctx, nodeOverlayController, reconcile.Request{})
 		its, err = cloudProvider.GetInstanceTypes(ctx, nodePool)
 		Expect(err).ToNot(HaveOccurred())
-		its, err = store.ApplyAll(nodePool.Name, its)
+		its, err = nodeOverlayController.instanceTypeStore.ApplyAll(nodePool.Name, its)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(cheapestReserved(its)).To(Equal("m7g.medium"))
 	})
 	It("should apply price overlays to reserved offerings discovered through a NodeClass status update", func() {
+		overlayStore := NewInstanceTypeStore()
 		cp := &lockedCloudProvider{CloudProvider: cloudProvider}
 		cp.set(instanceTypes(false))
 		nodeClass := test.NodeClass()
@@ -137,10 +146,10 @@ var _ = Describe("Reserved Offerings", func() {
 			Scheme:                 env.Client.Scheme(),
 			Metrics:                metricsserver.Options{BindAddress: "0"},
 			HealthProbeBindAddress: "0",
-			Controller:             config.Controller{SkipNameValidation: lo.ToPtr(true)},
+			Controller:             config.Controller{SkipNameValidation: new(true)},
 		})
 		Expect(err).ToNot(HaveOccurred())
-		Expect(NewController(env.Clock, env.Client, cp, store, cluster).Register(ctx, mgr)).To(Succeed())
+		Expect(NewController(env.Clock, env.Client, cp, overlayStore, cluster).Register(ctx, mgr)).To(Succeed())
 		mgrCtx, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})
 		go func() {
@@ -151,8 +160,10 @@ var _ = Describe("Reserved Offerings", func() {
 		defer func() { cancel(); <-done }()
 
 		applied := func() []*cloudprovider.InstanceType {
-			its, _ := cp.GetInstanceTypes(ctx, nodePool)
-			its, err := store.ApplyAll(nodePool.Name, its)
+			cp.mu.RLock()
+			its := cp.instanceTypes
+			cp.mu.RUnlock()
+			its, err := overlayStore.ApplyAll(nodePool.Name, its)
 			if err != nil {
 				return nil
 			}
@@ -163,6 +174,10 @@ var _ = Describe("Reserved Offerings", func() {
 			g.Expect(its).To(HaveLen(3))
 			m6g, _ := lo.Find(its, func(it *cloudprovider.InstanceType) bool { return it.Name == "m6g.medium" })
 			g.Expect(m6g.Offerings[0].Price).To(BeNumerically("~", 0.0385*1.2))
+		}).WithTimeout(10 * time.Second).Should(Succeed())
+		Eventually(func(g Gomega) {
+			calls := cp.callCount()
+			g.Consistently(cp.callCount).WithTimeout(time.Second).Should(Equal(calls))
 		}).WithTimeout(10 * time.Second).Should(Succeed())
 
 		cp.set(instanceTypes(true))
