@@ -70,8 +70,9 @@ func (c *Controller) Reconcile(ctx context.Context, nodePool *v1.NodePool) (reco
 	} else {
 		nodePool.StatusConditions(status.WithClock(c.clock)).SetTrue(v1.ConditionTypeValidationSucceeded)
 	}
+	// TODO: reject expireAfter 0s once users have had a release with this warning (kubernetes-sigs/karpenter#3775)
 	if d := nodePool.Spec.Template.Spec.ExpireAfter.Duration; d != nil && *d == 0 {
-		c.recorder.Publish(ZeroExpireAfterEvent(nodePool))
+		c.recorder.Publish(ZeroExpireAfter(nodePool))
 	}
 	if !equality.Semantic.DeepEqual(stored, nodePool) {
 		// We use client.MergeFromWithOptimisticLock because patching a list with a JSON merge patch

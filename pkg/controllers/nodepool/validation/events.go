@@ -25,9 +25,9 @@ import (
 	"sigs.k8s.io/karpenter/pkg/events"
 )
 
-// ZeroExpireAfterEvent warns that a NodePool's expireAfter is zero. Every NodeClaim it creates expires
+// ZeroExpireAfter warns that a NodePool's expireAfter is zero. Every NodeClaim it creates expires
 // as soon as it is created, so the NodePool keeps replacing its nodes while pods still need capacity.
-func ZeroExpireAfterEvent(nodePool *v1.NodePool) events.Event {
+func ZeroExpireAfter(nodePool *v1.NodePool) events.Event {
 	return events.Event{
 		InvolvedObject: nodePool,
 		Type:           corev1.EventTypeWarning,
