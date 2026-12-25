@@ -70,10 +70,8 @@ func (c *Controller) Reconcile(ctx context.Context, nodePool *v1.NodePool) (reco
 	} else {
 		nodePool.StatusConditions(status.WithClock(c.clock)).SetTrue(v1.ConditionTypeValidationSucceeded)
 	}
-	// A zero expireAfter is accepted by the CRD validation, so only warn about it. Failing validation
-	// instead would make the NodePool not ready and stop provisioning for NodePools that set it today.
 	if d := nodePool.Spec.Template.Spec.ExpireAfter.Duration; d != nil && *d == 0 {
-		c.recorder.Publish(ZeroExpireAfter(nodePool))
+		c.recorder.Publish(ZeroExpireAfterEvent(nodePool))
 	}
 	if !equality.Semantic.DeepEqual(stored, nodePool) {
 		// We use client.MergeFromWithOptimisticLock because patching a list with a JSON merge patch

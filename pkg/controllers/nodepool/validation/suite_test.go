@@ -81,7 +81,7 @@ var _ = Describe("Counter", func() {
 		Expect(nodePool.StatusConditions().IsTrue(v1.ConditionTypeValidationSucceeded)).To(BeTrue())
 	})
 	It("should not warn when expireAfter is positive or Never", func() {
-		for _, expireAfter := range []string{"1s", "720h", "Never"} {
+		for _, expireAfter := range []string{"1h", "720h", "Never"} {
 			nodePool = test.NodePool()
 			nodePool.Spec.Template.Spec.ExpireAfter = v1.MustParseNillableDuration(expireAfter)
 			ExpectApplied(ctx, env.Client, nodePool)
