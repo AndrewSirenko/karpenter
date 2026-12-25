@@ -30,6 +30,7 @@ import (
 	"go.uber.org/multierr"
 	"golang.org/x/time/rate"
 	"k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/client-go/util/workqueue"
@@ -98,6 +99,7 @@ func (q *Queue) GetMaxRetryDuration() time.Duration {
 type Queue struct {
 	sync.RWMutex
 	ProviderIDToCommand map[string]*Command // providerID -> command, maps a candidate to its command
+	nameToCommand       map[string]*Command
 	source              chan event.TypedGenericEvent[*v1.NodeClaim]
 	kubeClient          client.Client
 	recorder            events.Recorder
@@ -116,6 +118,7 @@ func NewQueue(kubeClient client.Client, recorder events.Recorder, cluster *state
 		// We need to implement a deprecated interface since Command currently doesn't implement "comparable"
 		source:              make(chan event.TypedGenericEvent[*v1.NodeClaim], 10000),
 		ProviderIDToCommand: map[string]*Command{},
+		nameToCommand:       map[string]*Command{},
 		kubeClient:          kubeClient,
 		recorder:            recorder,
 		cluster:             cluster,
@@ -141,13 +144,19 @@ func (q *Queue) Register(ctx context.Context, m manager.Manager) error {
 			),
 			MaxConcurrentReconciles: utilscontroller.LinearScaleReconciles(utilscontroller.CPUCount(ctx), 100, 1000),
 		}).
-		Complete(reconcile.AsReconciler(m.GetClient(), q))
+		Complete(q.Reconciler())
+}
+
+func (q *Queue) Reconciler() reconcile.Reconciler {
+	return reconcile.Func(func(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
+		return q.Reconcile(ctx, &v1.NodeClaim{ObjectMeta: metav1.ObjectMeta{Name: req.Name}})
+	})
 }
 
 func (q *Queue) Reconcile(ctx context.Context, nodeClaim *v1.NodeClaim) (reconcile.Result, error) {
 	ctx = injection.WithControllerName(ctx, q.Name())
 	q.RLock()
-	cmd, exists := q.ProviderIDToCommand[nodeClaim.Status.ProviderID]
+	cmd, exists := q.nameToCommand[nodeClaim.Name]
 	q.RUnlock()
 	if !exists {
 		log.FromContext(ctx).Error(fmt.Errorf("no command found"), "")
@@ -481,6 +490,7 @@ func (q *Queue) StartCommand(ctx context.Context, cmd *Command) error {
 	for _, c := range cmd.Candidates {
 		q.ProviderIDToCommand[c.ProviderID()] = cmd
 	}
+	q.nameToCommand[cmd.Candidates[0].NodeClaim.Name] = cmd
 	// IMPORTANT
 	// We are adding the first nodeclaim in the list of candidates into the reconciliation queue
 	// This invariant SHOULD NOT be relied on anywhere else besides within this file.
@@ -553,6 +563,7 @@ func (q *Queue) CompleteCommand(cmd *Command) {
 	for _, c := range cmd.Candidates {
 		delete(q.ProviderIDToCommand, c.ProviderID())
 	}
+	delete(q.nameToCommand, cmd.Candidates[0].NodeClaim.Name)
 }
 
 func (q *Queue) IsEmpty() bool {
