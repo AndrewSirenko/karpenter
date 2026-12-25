@@ -37,6 +37,9 @@ const (
 	// node repair
 	NodeRepairBlocked = "NodeRepairBlocked"
 
+	// nodepool/validation
+	ZeroExpireAfter = "ZeroExpireAfter"
+
 	// nodeclaim/reboot
 	RebootObserved = "RebootObserved"
 	RebootFailed   = "RebootFailed"
