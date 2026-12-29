@@ -245,6 +245,8 @@ type InstanceType struct {
 	allocatableOfferings   []AllocatableOfferings
 	capacityOverlayApplied bool
 
+	volumeAttachmentLimitsOverlayApplied bool
+
 	dynamicResourcesOnce      sync.Once
 	allDynamicResources       []*DynamicResources
 	availableDynamicResources []*DynamicResources
@@ -445,6 +447,15 @@ func (i *InstanceType) ApplyCapacityOverlay(updatedCapacity corev1.ResourceList)
 
 func (i *InstanceType) IsCapacityOverlayApplied() bool {
 	return i.capacityOverlayApplied
+}
+
+func (i *InstanceType) ApplyVolumeAttachmentLimitsOverlay(updatedLimits map[string]int) {
+	i.VolumeAttachmentLimits = lo.Assign(i.VolumeAttachmentLimits, updatedLimits)
+	i.volumeAttachmentLimitsOverlayApplied = true
+}
+
+func (i *InstanceType) IsVolumeAttachmentLimitsOverlayApplied() bool {
+	return i.volumeAttachmentLimitsOverlayApplied
 }
 
 // AllocatableOfferingsList returns all allocatable groups for this instance type.

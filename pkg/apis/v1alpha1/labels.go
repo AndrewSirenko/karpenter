@@ -21,4 +21,6 @@ import "sigs.k8s.io/karpenter/pkg/apis"
 const (
 	PriceOverlayAppliedAnnotationKey    = apis.Group + "/price-overlay-applied"
 	CapacityOverlayAppliedAnnotationKey = apis.Group + "/capacity-overlay-applied"
+
+	VolumeAttachmentLimitsOverlayAppliedAnnotationKey = apis.Group + "/volume-attachment-limits-overlay-applied"
 )

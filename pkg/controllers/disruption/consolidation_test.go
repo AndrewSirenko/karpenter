@@ -32,20 +32,27 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
+	apisv1alpha1 "sigs.k8s.io/karpenter/pkg/apis/v1alpha1"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider"
 	"sigs.k8s.io/karpenter/pkg/cloudprovider/fake"
+	"sigs.k8s.io/karpenter/pkg/cloudprovider/overlay"
 	"sigs.k8s.io/karpenter/pkg/controllers/disruption"
+	"sigs.k8s.io/karpenter/pkg/controllers/nodeoverlay"
+	"sigs.k8s.io/karpenter/pkg/controllers/provisioning"
 	pscheduling "sigs.k8s.io/karpenter/pkg/controllers/provisioning/scheduling"
 	"sigs.k8s.io/karpenter/pkg/events"
 	"sigs.k8s.io/karpenter/pkg/metrics"
 	"sigs.k8s.io/karpenter/pkg/operator/options"
 	"sigs.k8s.io/karpenter/pkg/scheduling"
+	"sigs.k8s.io/karpenter/pkg/state/virtualpods"
 	"sigs.k8s.io/karpenter/pkg/test"
 	. "sigs.k8s.io/karpenter/pkg/test/expectations"
 	"sigs.k8s.io/karpenter/pkg/test/v1alpha1"
@@ -4225,6 +4232,86 @@ var _ = Describe("Consolidation", func() {
 		},
 			Entry("if the candidate is on-demand node", false),
 			Entry("if the candidate is spot node", true),
+		)
+		DescribeTable("should only merge nodes when the replacement fits the volume attachment limit", func(limitSource string, merged bool) {
+			driver := "volume.csi.example.com"
+			controller := disruptionController
+			switch limitSource {
+			case "overlay":
+				nodeOverlay := test.NodeOverlay(apisv1alpha1.NodeOverlay{
+					Spec: apisv1alpha1.NodeOverlaySpec{
+						Requirements: []apisv1alpha1.NodeSelectorRequirement{
+							{Key: v1.NodePoolLabelKey, Operator: corev1.NodeSelectorOpIn, Values: []string{nodePool.Name}},
+						},
+						VolumeAttachmentLimits: []apisv1alpha1.VolumeAttachmentLimit{{Driver: driver, Limit: new(int32(4))}},
+					},
+				})
+				ExpectApplied(ctx, env.Client, nodePool, nodeOverlay)
+				overlayStore := nodeoverlay.NewInstanceTypeStore()
+				ExpectReconciled(ctx, nodeoverlay.NewController(env.Clock, env.Client, cloudProvider, overlayStore, cluster), reconcile.Request{})
+				ctx = options.ToContext(ctx, test.Options(test.OptionsFields{FeatureGates: test.FeatureGates{NodeOverlay: new(true)}}))
+				overlayCloudProvider := overlay.Decorate(cloudProvider, env.Client, overlayStore)
+				overlayProv := provisioning.NewProvisioner(env.Client, recorder, overlayCloudProvider, cluster, env.Clock, draController, virtualpods.NewVirtualPodCache(env.Client), store)
+				*queue = lo.FromPtr(disruption.NewQueue(env.Client, recorder, cluster, env.Clock, overlayProv, nodePoolBackoff))
+				c := disruption.MakeConsolidation(env.Clock, cluster, env.Client, overlayProv, overlayCloudProvider, recorder, queue)
+				controller = disruption.NewController(ctx, env.Clock, env.Client, overlayProv, overlayCloudProvider, recorder, cluster, queue, clusterCost, disruption.WithMethods(
+					disruption.NewMultiNodeConsolidation(c, disruption.WithValidator(NopValidator{})),
+					disruption.NewSingleNodeConsolidation(c, disruption.WithValidator(NopValidator{})),
+				))
+			case "cloudprovider":
+				for _, it := range cloudProvider.InstanceTypes {
+					it.VolumeAttachmentLimits = map[string]int{driver: 4}
+				}
+			}
+			rs := test.ReplicaSet()
+			ExpectApplied(ctx, env.Client, rs, nodePool)
+			var pods []*corev1.Pod
+			for i := range 9 {
+				pvc := test.PersistentVolumeClaim(test.PersistentVolumeClaimOptions{
+					VolumeName:       fmt.Sprintf("volume-%d", i),
+					StorageClassName: new(""),
+				})
+				pv := test.PersistentVolume(test.PersistentVolumeOptions{
+					ObjectMeta: metav1.ObjectMeta{Name: pvc.Spec.VolumeName},
+					Driver:     driver,
+				})
+				pod := test.Pod(test.PodOptions{
+					ObjectMeta: metav1.ObjectMeta{Labels: labels,
+						OwnerReferences: []metav1.OwnerReference{{
+							APIVersion:         "apps/v1",
+							Kind:               "ReplicaSet",
+							Name:               rs.Name,
+							UID:                rs.UID,
+							Controller:         new(true),
+							BlockOwnerDeletion: new(true),
+						}}},
+					PersistentVolumeClaims: []string{pvc.Name},
+				})
+				ExpectApplied(ctx, env.Client, pv, pvc, pod)
+				pods = append(pods, pod)
+			}
+			ExpectApplied(ctx, env.Client, nodeClaims[0], nodes[0], nodeClaims[1], nodes[1], nodeClaims[2], nodes[2])
+			for _, n := range nodes {
+				ExpectApplied(ctx, env.Client, &storagev1.CSINode{
+					ObjectMeta: metav1.ObjectMeta{Name: n.Name},
+					Spec: storagev1.CSINodeSpec{Drivers: []storagev1.CSINodeDriver{{
+						Name:        driver,
+						NodeID:      n.Name,
+						Allocatable: &storagev1.VolumeNodeResources{Count: new(int32(4))},
+					}}},
+				})
+			}
+			for i, pod := range pods {
+				ExpectManualBinding(ctx, env.Client, pod, nodes[i%3])
+			}
+			ExpectMakeNodesAndNodeClaimsInitializedAndStateUpdated(ctx, env.Client, env.Clock, nodeStateController, nodeClaimStateController, nodes, nodeClaims)
+			ExpectSingletonReconciled(ctx, controller)
+
+			Expect(lo.ContainsBy(queue.GetCommands(), func(c *disruption.Command) bool { return len(c.Candidates) > 1 })).To(Equal(merged))
+		},
+			Entry("when only the registered nodes report a limit", "none", true),
+			Entry("when the cloud provider sets the limit", "cloudprovider", false),
+			Entry("when a NodeOverlay sets the limit", "overlay", false),
 		)
 		DescribeTable("can merge 3 nodes into 1 without available Spot offerings", func(requirements []v1.NodeSelectorRequirementWithMinValues, includeUnavailableSpot bool) {
 			if requirements != nil {

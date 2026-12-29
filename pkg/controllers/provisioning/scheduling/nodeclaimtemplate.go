@@ -139,6 +139,11 @@ func (i *NodeClaimTemplate) ToNodeClaim() *v1.NodeClaim {
 				v1alpha1.CapacityOverlayAppliedAnnotationKey: "true",
 			})
 		}
+		if lo.ContainsBy(instanceTypes, func(it *cloudprovider.InstanceType) bool { return it.IsVolumeAttachmentLimitsOverlayApplied() }) {
+			i.Annotations = lo.Assign(i.Annotations, map[string]string{
+				v1alpha1.VolumeAttachmentLimitsOverlayAppliedAnnotationKey: "true",
+			})
+		}
 	}
 
 	// We'll assign any labels with known, concrete values at NodeClaim creation time. This includes any labels from the

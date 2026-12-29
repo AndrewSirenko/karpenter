@@ -19,16 +19,18 @@ package v1alpha1
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"go.uber.org/multierr"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	v1 "sigs.k8s.io/karpenter/pkg/apis/v1"
 )
 
 // RuntimeValidate will be used to validate any part of the CRD that can not be validated at CRD creation
 func (in *NodeOverlay) RuntimeValidate(ctx context.Context) error {
-	return multierr.Combine(in.Spec.validateRequirements(ctx), in.Spec.validateCapacity())
+	return multierr.Combine(in.Spec.validateRequirements(ctx), in.Spec.validateCapacity(), in.Spec.validateVolumeAttachmentLimits())
 }
 
 // This function is used by the NodeOverlay validation webhook to verify the nodeoverlay requirements.
@@ -50,6 +52,25 @@ func (in *NodeOverlaySpec) validateCapacity() (errs error) {
 	for n := range in.Capacity {
 		if v1.WellKnownResources.Has(n) {
 			errs = multierr.Append(errs, fmt.Errorf("invalid capacity: %s in resource, restricted", n))
+		}
+	}
+	return errs
+}
+
+func (in *NodeOverlaySpec) validateVolumeAttachmentLimits() (errs error) {
+	drivers := map[string]struct{}{}
+	for _, limit := range in.VolumeAttachmentLimits {
+		if limit.Driver == "" {
+			errs = multierr.Append(errs, fmt.Errorf("invalid volumeAttachmentLimits: driver must not be empty"))
+		} else if len(limit.Driver) > 63 || len(validation.IsDNS1123Subdomain(strings.ToLower(limit.Driver))) != 0 {
+			errs = multierr.Append(errs, fmt.Errorf("invalid volumeAttachmentLimits: driver %q must be a CSI driver name of at most 63 characters", limit.Driver))
+		}
+		if _, ok := drivers[limit.Driver]; ok {
+			errs = multierr.Append(errs, fmt.Errorf("invalid volumeAttachmentLimits: driver %s must be unique", limit.Driver))
+		}
+		drivers[limit.Driver] = struct{}{}
+		if limit.Limit == nil || *limit.Limit < 0 {
+			errs = multierr.Append(errs, fmt.Errorf("invalid volumeAttachmentLimits: limit for driver %s must be greater than or equal to 0", limit.Driver))
 		}
 	}
 	return errs
