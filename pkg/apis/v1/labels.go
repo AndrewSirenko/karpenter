@@ -63,6 +63,8 @@ const (
 	RebootTerminationGracePeriodAnnotationKey  = apis.Group + "/reboot-termination-grace-period"
 	DRADriversAnnotationKey                    = apis.Group + "/requested-dra-drivers"
 	DisruptionCostAnnotationKey                = apis.Group + "/disruption-cost"
+
+	VolumeAttachmentLimitsOverlayAppliedAnnotationKey = apis.Group + "/volume-attachment-limits-overlay-applied"
 )
 
 var (
@@ -182,6 +184,16 @@ var (
 			"controller.kubernetes.io/pod-deletion-cost itself.",
 		Stage: docs.Alpha,
 	}
+	VolumeAttachmentLimitsOverlayAppliedAnnotation = wellknown.Annotation{
+		Name:    VolumeAttachmentLimitsOverlayAppliedAnnotationKey,
+		Example: trueValue,
+		UsedOn:  []runtime.Object{&NodeClaim{}},
+		Help: "Karpenter sets this when a NodeOverlay's volumeAttachmentLimits changed the volume limits of at " +
+			"least one instance type the NodeClaim could launch as. Requires the NodeOverlay feature gate.",
+		Values:       []docs.Value{{Name: trueValue, Help: "A NodeOverlay volume limit was used to plan the NodeClaim."}},
+		Stage:        docs.Alpha,
+		InternalOnly: true,
+	}
 )
 
 // KarpenterAnnotations are the well known annotations Karpenter reads or writes.
@@ -197,6 +209,7 @@ var KarpenterAnnotations = []wellknown.Annotation{
 	RebootTerminationGracePeriodAnnotation,
 	DRADriversAnnotation,
 	DisruptionCostAnnotation,
+	VolumeAttachmentLimitsOverlayAppliedAnnotation,
 }
 
 // Karpenter specific finalizers
